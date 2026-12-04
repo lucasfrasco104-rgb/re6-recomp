@@ -27,16 +27,18 @@ import java.util.function.Supplier;
 // switches of mhr.ini and what the port has cached in the data folder, and lets the user change or empty them before starting.
 // The switches are written the way the settings menu writes them (Ini.setOn: on is a "name = 1" line, off removes the line and
 // the old empty file), and the game reads them from the same file (most of them live, once a second; bc_astc at start-up):
-//   - no_shadows: the shadow maps are not drawn (Graphics > Shadows).
-//   - bc_astc: on a GPU without BC textures (Mali), BC textures stored as ASTC instead of decompressed to RGBA8 on the CPU:
-//     less memory traffic for the GPU and less decoding for the CPU.
+//   - no_shadows: the shadow maps are not drawn (Graphics > Shadows). Drawing them doubles the draw calls, so it costs both the
+//     GPU and the CPU: on a Mali-G57 MC2 the game falls to 15-22 fps with them on.
+//   - bc_astc: on a GPU without BC textures (Mali), BC textures stored as ASTC instead of decompressed to RGBA8 on the CPU.
+//     Less memory for the GPU, but every new texture is converted when it first appears: in the logs of this device the texture
+//     work of a frame went from a few ms to 3-5 seconds with it on, so it is off in the Fluency profile.
 //   - no_af, no_motion_blur, no_lens_flare: anisotropic filtering, motion blur and lens flare off (less GPU work).
 //   - fast_textures, no_readback_copies: shortcuts that save CPU (textures cached by handle; GPU results not returned to the
 //     game). Turning them off is more accurate and costs frames.
 //   - async_present: the frame is shown by a thread of its own (CPU relief, up to one frame late).
-//   - 60fps: the 60 fps mode; a GPU that can't hold 60 is smoother in the game's own 30.
-// "Balanced" sets the first six groups to the cheap-but-pretty values (shadows on, ASTC, af/blur/flare off, 30 fps, fast textures
-// kept). Also, files in the data folder it can empty:
+//   - 60fps: the 60 fps mode (the game's own cap is 30).
+// "Fluency" is for a weak GPU: no shadows, no ASTC, aniso / motion blur / lens flare off, 60 fps mode (uncapped), fast textures
+// kept. "Balanced" keeps the shadows on, ASTC on and 30 fps. Also, files in the data folder it can empty:
 //   - pipeline_skip.txt: pipelines whose build killed the game earlier are skipped from the next start (their objects are not
 //     drawn: missing limbs, faces). Deleting it makes the game try them all again.
 //   - shaders/: the shader cache (what keeps new shaders from stuttering: not to be emptied without a reason).
@@ -111,9 +113,9 @@ public final class OptimizeActivity extends Activity {
         TextView title = text(tr("OPTIMIZATION", "优化", "OTIMIZAÇÃO"), 20, GOLD, true);
         title.setGravity(Gravity.CENTER);
         top.addView(title);
-        TextView intro = text(tr("Last step before the game. “Balanced” eases the GPU and CPU and keeps the shadows on.",
-                "启动游戏前的最后一步。“均衡”会减轻 GPU 和 CPU 负担，并保持阴影开启。",
-                "Última etapa antes do jogo. “Equilibrado” alivia a GPU e a CPU e mantém as sombras ligadas."), 14, CREAM, false);
+        TextView intro = text(tr("Last step before the game. “Fluency” is for a weak GPU: it takes out what makes the game freeze.",
+                "启动游戏前的最后一步。“流畅”适合性能较弱的 GPU：去掉导致游戏卡顿的选项。",
+                "Última etapa antes do jogo. “Fluidez” é para GPU fraca: tira o que faz o jogo travar."), 14, CREAM, false);
         intro.setGravity(Gravity.CENTER);
         intro.setPadding(0, dp(4), 0, 0);
         top.addView(intro);
@@ -143,22 +145,22 @@ public final class OptimizeActivity extends Activity {
         report.setPadding(0, dp(6), 0, dp(6));
         left.addView(report);
         TextView notes = text(tr(
-                "Balanced: shadows on, textures as ASTC (less memory traffic for the GPU, less decoding for the CPU), anisotropic filtering, motion blur and lens flare off, the game's own 30 fps. Keeps the fast-textures shortcut.\n\n"
-                        + "ASTC: the first time some textures appear they are converted, which can stutter once; they are cached after that.\n\n"
+                "Fluency: no shadows, no ASTC, anisotropic filtering, motion blur and lens flare off, 60 fps mode (the game uses all the GPU and CPU it can). Keeps the fast-textures shortcut. Shadows draw the scene twice: on this GPU they bring the game down to 15-22 fps. ASTC converts each new texture when it first shows up and, in the logs, froze the game for seconds.\n\n"
+                        + "Balanced: shadows on, textures as ASTC, 30 fps. Prettier, but heavier.\n\n"
                         + "CPU shortcuts (fast textures, no GPU read-back): they save CPU. Off is more accurate but can cost frames.\n\n"
                         + "Async present: another thread shows the frame (CPU relief, up to one frame of delay).\n\n"
                         + "Skipped pipelines: a pipeline whose build crashed the driver is skipped from then on, so its objects are not drawn (missing arms, faces). Clearing the list makes the game try them again.\n\n"
                         + "Shader cache: it is what keeps new shaders from stuttering. Clear it only if it is corrupt.\n\n"
                         + "ASTC cache: converted textures; rebuilt as needed.",
-                "均衡：开启阴影，纹理使用 ASTC（GPU 内存流量和 CPU 解码都减少），关闭各向异性过滤、动态模糊和镜头光晕，使用游戏自带的 30 帧。保留快速纹理捷径。\n\n"
-                        + "ASTC：部分纹理第一次出现时会转换，可能卡一下；之后会缓存。\n\n"
+                "流畅：关闭阴影、ASTC、各向异性过滤、动态模糊和镜头光晕，使用 60 帧模式（游戏会尽可能用满 GPU 和 CPU）。保留快速纹理捷径。阴影需要把场景绘制两次：在这块 GPU 上会把游戏拖到 15-22 帧。ASTC 会在每张新纹理首次出现时转换，日志显示会卡住游戏好几秒。\n\n"
+                        + "均衡：开启阴影，纹理使用 ASTC，30 帧。画面更好，但更卡。\n\n"
                         + "CPU 捷径（快速纹理、不回读 GPU）：节省 CPU。关闭更精确，但可能降低帧率。\n\n"
                         + "异步呈现：由另一个线程显示画面（减轻 CPU，最多延迟一帧）。\n\n"
                         + "跳过的管线：构建时让驱动崩溃的管线之后会被跳过，其模型不再绘制（缺手臂、缺脸）。清除列表后游戏会重新尝试。\n\n"
                         + "着色器缓存：它能避免新着色器造成卡顿。仅在缓存损坏时清除。\n\n"
                         + "ASTC 缓存：转换后的纹理，需要时会重新生成。",
-                "Equilibrado: sombras ligadas, texturas em ASTC (menos tráfego de memória na GPU e menos decodificação na CPU), filtro anisotrópico, desfoque de movimento e lens flare desligados, os 30 FPS do próprio jogo. Mantém o atalho de texturas rápidas.\n\n"
-                        + "ASTC: na primeira vez que algumas texturas aparecem elas são convertidas, o que pode travar uma vez; depois ficam em cache.\n\n"
+                "Fluidez: sem sombras, sem ASTC, anisotrópico, desfoque de movimento e lens flare desligados, modo 60 FPS (o jogo usa toda a GPU e CPU que puder). Mantém o atalho de texturas rápidas. As sombras desenham a cena duas vezes: nesta GPU derrubam o jogo para 15-22 FPS. O ASTC converte cada textura nova na primeira vez que ela aparece e, nos logs, travou o jogo por segundos.\n\n"
+                        + "Equilibrado: sombras ligadas, texturas em ASTC, 30 FPS. Mais bonito, mas mais pesado.\n\n"
                         + "Atalhos de CPU (texturas rápidas, sem leitura de volta da GPU): poupam CPU. Desligados ficam mais precisos, mas podem custar FPS.\n\n"
                         + "Apresentação assíncrona: outra thread mostra o quadro (alívio de CPU, até um quadro de atraso).\n\n"
                         + "Pipelines ignorados: um pipeline cuja compilação travou o driver passa a ser pulado, então os objetos dele não são desenhados (sem braço, sem rosto). Limpar a lista faz o jogo tentar de novo.\n\n"
@@ -175,7 +177,9 @@ public final class OptimizeActivity extends Activity {
         body.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         if (data != null) {
-            side(right, tr("Balanced (recommended)", "均衡（推荐）", "Equilibrado (recomendado)"), v ->
+            side(right, tr("Fluency (recommended)", "流畅（推荐）", "Fluidez (recomendado)"), v ->
+                    work(() -> doneMessage, this::fluency));
+            side(right, tr("Balanced (prettier, heavier)", "均衡（更好看，更卡）", "Equilibrado (mais bonito, mais pesado)"), v ->
                     work(() -> doneMessage, this::balanced));
             side(right, tr("Shadows: on / off", "阴影：开 / 关", "Sombras: ligar / desligar"), v ->
                     work(() -> doneMessage, () -> flip("no_shadows", true, "Shadows", "阴影", "Sombras")));
@@ -294,6 +298,19 @@ public final class OptimizeActivity extends Activity {
                 refresh();
             });
         }, "Optimize").start();
+    }
+
+    // Fluency: for a weak GPU. No shadows, no ASTC, aniso / motion blur / lens flare off, 60 fps mode (uncapped), fast textures kept.
+    private void fluency() {
+        Ini ini = new Ini(data);
+        ini.setOn("no_shadows", true);
+        ini.setOn("bc_astc", false);
+        ini.setOn("no_af", true);
+        ini.setOn("no_motion_blur", true);
+        ini.setOn("no_lens_flare", true);
+        ini.setOn("60fps", true);
+        ini.setOn("fast_textures", true);
+        doneMessage = tr("Fluency profile applied.", "已应用流畅配置。", "Perfil de fluidez aplicado.");
     }
 
     // The balanced set: shadows on, ASTC, aniso / motion blur / lens flare off, the game's own 30 fps, fast textures kept.
