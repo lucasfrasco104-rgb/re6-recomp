@@ -3,8 +3,8 @@
      which loads the game. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.iamwilmar.mhriseport"
-    android:versionCode="117"
-    android:versionName="0.1.17">
+    android:versionCode="118"
+    android:versionName="0.1.18">
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="33" />
     <!-- Reads the game files wherever the user put them: SetupActivity asks for it (or adb appops, tools/apk.sh). -->
@@ -30,7 +30,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Optimization screen: between the start screen and the game, empties the skipped-pipeline list and the caches. -->
+        <!-- Optimization screen: between the start screen and the game, empties the skipped-pipeline list and the caches, and fixes the graphics switches. -->
         <activity
             android:name=".OptimizeActivity"
             android:exported="false"
