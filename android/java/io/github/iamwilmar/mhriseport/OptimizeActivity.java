@@ -23,20 +23,25 @@ import java.nio.file.Files;
 import java.util.Locale;
 import java.util.function.Supplier;
 
-// The optimization screen, between the start screen (game and data folders chosen) and the game. It shows what the port has
-// cached in the data folder and lets the user empty it before starting:
+// The optimization screen, between the start screen (game and data folders chosen) and the game. It shows the state of a few
+// switches of mhr.ini and what the port has cached in the data folder, and lets the user change or empty them before starting.
+// The switches are written the way the settings menu writes them (Ini.setOn: on is a "name = 1" line, off removes the line and
+// the old empty file), and the game reads them from the same file (most of them live, once a second; bc_astc at start-up):
+//   - no_shadows: the shadow maps are not drawn (Graphics > Shadows).
+//   - bc_astc: on a GPU without BC textures (Mali), BC textures stored as ASTC instead of decompressed to RGBA8 on the CPU:
+//     less memory traffic for the GPU and less decoding for the CPU.
+//   - no_af, no_motion_blur, no_lens_flare: anisotropic filtering, motion blur and lens flare off (less GPU work).
+//   - fast_textures, no_readback_copies: shortcuts that save CPU (textures cached by handle; GPU results not returned to the
+//     game). Turning them off is more accurate and costs frames.
+//   - async_present: the frame is shown by a thread of its own (CPU relief, up to one frame late).
+//   - 60fps: the 60 fps mode; a GPU that can't hold 60 is smoother in the game's own 30.
+// "Balanced" sets the first six groups to the cheap-but-pretty values (shadows on, ASTC, af/blur/flare off, 30 fps, fast textures
+// kept). Also, files in the data folder it can empty:
 //   - pipeline_skip.txt: pipelines whose build killed the game earlier are skipped from the next start (their objects are not
 //     drawn: missing limbs, faces). Deleting it makes the game try them all again.
-//   - shaders/: the shader cache.
+//   - shaders/: the shader cache (what keeps new shaders from stuttering: not to be emptied without a reason).
 //   - astc_cache/: the ASTC texture cache (the app's own storage, and the data folder's if astc_cache_in_data_folder is on).
-// It also flips three graphics switches of mhr.ini the way the settings menu does (Ini.setOn):
-//   - no_shadows: the shadow maps are not drawn (Graphics > Shadows).
-//   - fast_textures: speed over accuracy for textures (Performance > Fast textures).
-//   - no_readback_copies: the buffers the game reads back from the GPU are not returned to it (Graphics > Occlusion results).
-// "Quality" removes the three lines (the defaults, shadows drawn), "performance" sets them to 1. And the 60 fps mode toggle
-// (`60fps`), since a weak GPU that can't hold 60 is smoother capped at the game's own 30.
-// The game itself (libnier.so) is untouched; this only edits files before it reads them at start-up (the switches are
-// also live: the game checks the ini once a second).
+// The game itself (libnier.so) is untouched.
 // SetupActivity opens it as the last step before the game; with "manual" it was opened from the start screen's button and
 // the main button just goes back.
 public final class OptimizeActivity extends Activity {
@@ -51,7 +56,7 @@ public final class OptimizeActivity extends Activity {
     private File data;
     private TextView report, status;
     private Button hideButton;
-    private String fpsMessage = "";
+    private String doneMessage = "";
 
     @Override
     protected void onCreate(Bundle state) {
@@ -106,9 +111,9 @@ public final class OptimizeActivity extends Activity {
         TextView title = text(tr("OPTIMIZATION", "优化", "OTIMIZAÇÃO"), 20, GOLD, true);
         title.setGravity(Gravity.CENTER);
         top.addView(title);
-        TextView intro = text(tr("Last step before the game. Clear old caches or fix the graphics if shadows or parts are missing.",
-                "启动游戏前的最后一步。如果缺少阴影或模型，可以清理缓存或修复画面设置。",
-                "Última etapa antes do jogo. Limpe os caches ou corrija os gráficos se faltarem sombras ou partes."), 14, CREAM, false);
+        TextView intro = text(tr("Last step before the game. “Balanced” eases the GPU and CPU and keeps the shadows on.",
+                "启动游戏前的最后一步。“均衡”会减轻 GPU 和 CPU 负担，并保持阴影开启。",
+                "Última etapa antes do jogo. “Equilibrado” alivia a GPU e a CPU e mantém as sombras ligadas."), 14, CREAM, false);
         intro.setGravity(Gravity.CENTER);
         intro.setPadding(0, dp(4), 0, 0);
         top.addView(intro);
@@ -126,32 +131,38 @@ public final class OptimizeActivity extends Activity {
         scroll.addView(body);
         whole.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
-        // left: what is cached, the graphics switches, and what each thing is
+        // left: the state, and what each thing is
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         left.setBackground(plate(PANEL, 2, 6));
         left.setPadding(dp(14), dp(10), dp(14), dp(10));
         left.addView(text(tr("STATUS", "状态", "STATUS"), 13, GOLD, true));
         report = text(data == null ? tr("No data folder chosen yet.", "尚未选择数据文件夹。", "Nenhuma pasta de dados escolhida ainda.") : "…",
-                14, CREAM, false);
+                13, CREAM, false);
         report.setTypeface(Typeface.MONOSPACE);
         report.setPadding(0, dp(6), 0, dp(6));
         left.addView(report);
         TextView notes = text(tr(
-                "Graphics: “quality” draws the shadows and restores accurate textures and GPU read-backs (the defaults). “Performance” turns them off: faster, but no shadows and some lighting can come out wrong.\n\n"
-                        + "FPS: a GPU that can't hold 60 is smoother capped at the game's own 30.\n\n"
+                "Balanced: shadows on, textures as ASTC (less memory traffic for the GPU, less decoding for the CPU), anisotropic filtering, motion blur and lens flare off, the game's own 30 fps. Keeps the fast-textures shortcut.\n\n"
+                        + "ASTC: the first time some textures appear they are converted, which can stutter once; they are cached after that.\n\n"
+                        + "CPU shortcuts (fast textures, no GPU read-back): they save CPU. Off is more accurate but can cost frames.\n\n"
+                        + "Async present: another thread shows the frame (CPU relief, up to one frame of delay).\n\n"
                         + "Skipped pipelines: a pipeline whose build crashed the driver is skipped from then on, so its objects are not drawn (missing arms, faces). Clearing the list makes the game try them again.\n\n"
-                        + "Shader cache: rebuilt while you play; clearing it fixes a corrupt cache but the first minutes will stutter.\n\n"
+                        + "Shader cache: it is what keeps new shaders from stuttering. Clear it only if it is corrupt.\n\n"
                         + "ASTC cache: converted textures; rebuilt as needed.",
-                "画质：“画质优先”会绘制阴影，并恢复精确纹理和 GPU 回读（默认设置）。“性能优先”则关闭它们：更快，但没有阴影，部分光照可能不正确。\n\n"
-                        + "帧率：GPU 跑不到 60 帧时，限制在游戏自带的 30 帧会更流畅。\n\n"
+                "均衡：开启阴影，纹理使用 ASTC（GPU 内存流量和 CPU 解码都减少），关闭各向异性过滤、动态模糊和镜头光晕，使用游戏自带的 30 帧。保留快速纹理捷径。\n\n"
+                        + "ASTC：部分纹理第一次出现时会转换，可能卡一下；之后会缓存。\n\n"
+                        + "CPU 捷径（快速纹理、不回读 GPU）：节省 CPU。关闭更精确，但可能降低帧率。\n\n"
+                        + "异步呈现：由另一个线程显示画面（减轻 CPU，最多延迟一帧）。\n\n"
                         + "跳过的管线：构建时让驱动崩溃的管线之后会被跳过，其模型不再绘制（缺手臂、缺脸）。清除列表后游戏会重新尝试。\n\n"
-                        + "着色器缓存：游戏过程中会重新生成；清除可修复损坏的缓存，但开始几分钟会卡顿。\n\n"
+                        + "着色器缓存：它能避免新着色器造成卡顿。仅在缓存损坏时清除。\n\n"
                         + "ASTC 缓存：转换后的纹理，需要时会重新生成。",
-                "Gráficos: “qualidade” desenha as sombras e restaura texturas precisas e a leitura de volta da GPU (o padrão). “Desempenho” desliga tudo isso: mais rápido, mas sem sombras e parte da iluminação pode sair errada.\n\n"
-                        + "FPS: uma GPU que não segura 60 fica mais fluida travada nos 30 do próprio jogo.\n\n"
+                "Equilibrado: sombras ligadas, texturas em ASTC (menos tráfego de memória na GPU e menos decodificação na CPU), filtro anisotrópico, desfoque de movimento e lens flare desligados, os 30 FPS do próprio jogo. Mantém o atalho de texturas rápidas.\n\n"
+                        + "ASTC: na primeira vez que algumas texturas aparecem elas são convertidas, o que pode travar uma vez; depois ficam em cache.\n\n"
+                        + "Atalhos de CPU (texturas rápidas, sem leitura de volta da GPU): poupam CPU. Desligados ficam mais precisos, mas podem custar FPS.\n\n"
+                        + "Apresentação assíncrona: outra thread mostra o quadro (alívio de CPU, até um quadro de atraso).\n\n"
                         + "Pipelines ignorados: um pipeline cuja compilação travou o driver passa a ser pulado, então os objetos dele não são desenhados (sem braço, sem rosto). Limpar a lista faz o jogo tentar de novo.\n\n"
-                        + "Cache de shaders: é refeito enquanto você joga; limpar resolve cache corrompido, mas os primeiros minutos terão travadas.\n\n"
+                        + "Cache de shaders: é ele que evita travadas com shaders novos. Limpe só se estiver corrompido.\n\n"
                         + "Cache ASTC: texturas convertidas; é refeito quando preciso."), 13, DIM, false);
         notes.setLineSpacing(dp(2), 1);
         left.addView(notes);
@@ -164,14 +175,18 @@ public final class OptimizeActivity extends Activity {
         body.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         if (data != null) {
-            side(right, tr("Graphics: quality (shadows on)", "画质优先（开启阴影）", "Gráficos: qualidade (sombras ligadas)"), v ->
-                    work(tr("Shadows on, accurate textures and read-backs restored.", "已开启阴影，并恢复精确纹理和回读。",
-                            "Sombras ligadas; texturas precisas e leitura de volta restauradas."), () -> graphics(true)));
-            side(right, tr("Graphics: performance (shadows off)", "性能优先（关闭阴影）", "Gráficos: desempenho (sombras desligadas)"), v ->
-                    work(tr("Shadows, accurate textures and read-backs turned off.", "已关闭阴影、精确纹理和回读。",
-                            "Sombras, texturas precisas e leitura de volta desligadas."), () -> graphics(false)));
-            side(right, tr("FPS mode: switch 30 / 60", "帧率模式：切换 30 / 60", "Modo de FPS: alternar 30 / 60"), v ->
-                    work(() -> fpsMessage, this::toggleFps));
+            side(right, tr("Balanced (recommended)", "均衡（推荐）", "Equilibrado (recomendado)"), v ->
+                    work(() -> doneMessage, this::balanced));
+            side(right, tr("Shadows: on / off", "阴影：开 / 关", "Sombras: ligar / desligar"), v ->
+                    work(() -> doneMessage, () -> flip("no_shadows", true, "Shadows", "阴影", "Sombras")));
+            side(right, tr("Textures as ASTC: on / off", "ASTC 纹理：开 / 关", "Texturas em ASTC: ligar / desligar"), v ->
+                    work(() -> doneMessage, () -> flip("bc_astc", false, "Textures as ASTC", "ASTC 纹理", "Texturas em ASTC")));
+            side(right, tr("CPU shortcuts: on / off", "CPU 捷径：开 / 关", "Atalhos de CPU: ligar / desligar"), v ->
+                    work(() -> doneMessage, this::shortcuts));
+            side(right, tr("Async present: on / off", "异步呈现：开 / 关", "Apresentação assíncrona: ligar / desligar"), v ->
+                    work(() -> doneMessage, () -> flip("async_present", false, "Async present", "异步呈现", "Apresentação assíncrona")));
+            side(right, tr("FPS mode: 30 / 60", "帧率模式：30 / 60", "Modo de FPS: 30 / 60"), v ->
+                    work(() -> doneMessage, () -> flip("60fps", false, "60 fps mode", "60 帧模式", "Modo 60 FPS")));
             side(right, tr("Clear skipped pipelines", "清除跳过的管线列表", "Limpar pipelines ignorados"), v ->
                     work(tr("Skipped list cleared.", "已清除跳过列表。", "Lista de ignorados limpa."), () -> new File(data, "pipeline_skip.txt").delete()));
             side(right, tr("Clear shader cache", "清除着色器缓存", "Limpar cache de shaders"), v ->
@@ -237,16 +252,26 @@ public final class OptimizeActivity extends Activity {
             long astc = size(new File(getFilesDir(), "astc_cache")) + size(new File(data, "astc_cache"));
             int skipped = countLines(new File(data, "pipeline_skip.txt"));
             Ini ini = new Ini(data);
-            String yes = tr("yes", "是", "sim"), no = tr("no", "否", "não");
-            String s = tr("Shadows off (ini)   ", "关闭阴影 (ini)  ", "Sombras off (ini)   ") + (ini.on("no_shadows") ? yes : no) + "\n"
-                    + tr("Fast textures (ini) ", "快速纹理 (ini)  ", "Texturas rápidas    ") + (ini.on("fast_textures") ? yes : no) + "\n"
-                    + tr("No read-back (ini)  ", "关闭回读 (ini)  ", "Sem leitura GPU     ") + (ini.on("no_readback_copies") ? yes : no) + "\n"
-                    + tr("60 fps mode (ini)  ", "60 帧模式 (ini)  ", "Modo 60 FPS (ini)  ") + (ini.on("60fps") ? yes : no) + "\n\n"
-                    + tr("Skipped pipelines  ", "跳过的管线  ", "Pipelines ignorados  ") + skipped + "\n"
-                    + tr("Shader cache       ", "着色器缓存  ", "Cache de shaders    ") + human(shaders) + "\n"
-                    + tr("ASTC cache         ", "ASTC 缓存  ", "Cache ASTC         ") + human(astc);
+            String s = tr("mhr.ini", "mhr.ini", "mhr.ini") + "\n"
+                    + line(tr("Shadows", "阴影", "Sombras"), !ini.on("no_shadows"))
+                    + line(tr("Textures as ASTC", "ASTC 纹理", "Texturas ASTC"), ini.on("bc_astc"))
+                    + line(tr("Fast textures", "快速纹理", "Texturas rápidas"), ini.on("fast_textures"))
+                    + line(tr("No GPU read-back", "不回读 GPU", "Sem leitura GPU"), ini.on("no_readback_copies"))
+                    + line(tr("Async present", "异步呈现", "Apres. assíncrona"), ini.on("async_present"))
+                    + line(tr("Aniso off", "关各向异性", "Anisotrópico off"), ini.on("no_af"))
+                    + line(tr("Motion blur off", "关动态模糊", "Desfoque off"), ini.on("no_motion_blur"))
+                    + line(tr("Lens flare off", "关镜头光晕", "Lens flare off"), ini.on("no_lens_flare"))
+                    + line(tr("60 fps mode", "60 帧模式", "Modo 60 FPS"), ini.on("60fps"))
+                    + "\n"
+                    + tr("Skipped pipelines: ", "跳过的管线：", "Pipelines ignorados: ") + skipped + "\n"
+                    + tr("Shader cache: ", "着色器缓存：", "Cache de shaders: ") + human(shaders) + "\n"
+                    + tr("ASTC cache: ", "ASTC 缓存：", "Cache ASTC: ") + human(astc);
             runOnUiThread(() -> report.setText(s));
         }, "OptimizeScan").start();
+    }
+
+    private String line(String label, boolean on) {
+        return (on ? "✓ " : "✗ ") + label + "\n";
     }
 
     private void work(String done, Runnable job) {
@@ -271,20 +296,36 @@ public final class OptimizeActivity extends Activity {
         }, "Optimize").start();
     }
 
-    // The same writes the settings menu makes (Ini.setOn): on is a "name = 1" line, off removes the line and the old file.
-    private void graphics(boolean quality) {
+    // The balanced set: shadows on, ASTC, aniso / motion blur / lens flare off, the game's own 30 fps, fast textures kept.
+    private void balanced() {
         Ini ini = new Ini(data);
-        ini.setOn("no_shadows", !quality);
-        ini.setOn("fast_textures", !quality);
-        ini.setOn("no_readback_copies", !quality);
+        ini.setOn("no_shadows", false);
+        ini.setOn("bc_astc", true);
+        ini.setOn("no_af", true);
+        ini.setOn("no_motion_blur", true);
+        ini.setOn("no_lens_flare", true);
+        ini.setOn("60fps", false);
+        ini.setOn("fast_textures", true);
+        doneMessage = tr("Balanced profile applied.", "已应用均衡配置。", "Perfil equilibrado aplicado.");
     }
 
-    private void toggleFps() {
+    // One switch flipped. invert: the switch is the opposite of what the button names (no_shadows against Shadows).
+    private void flip(String name, boolean invert, String en, String zh, String pt) {
         Ini ini = new Ini(data);
-        boolean now = !ini.on("60fps");
-        ini.setOn("60fps", now);
-        fpsMessage = now ? tr("60 fps mode on.", "已开启 60 帧模式。", "Modo 60 FPS ligado.")
-                : tr("60 fps mode off: the game's own 30.", "已关闭 60 帧模式：游戏自带的 30 帧。", "Modo 60 FPS desligado: os 30 do próprio jogo.");
+        boolean now = !ini.on(name);
+        ini.setOn(name, now);
+        boolean shown = invert != now;
+        doneMessage = tr(en + (shown ? ": on" : ": off"), zh + (shown ? "：开" : "：关"), pt + (shown ? ": ligado" : ": desligado"));
+    }
+
+    // The two CPU-saving shortcuts together: both on unless both already are.
+    private void shortcuts() {
+        Ini ini = new Ini(data);
+        boolean now = !(ini.on("fast_textures") && ini.on("no_readback_copies"));
+        ini.setOn("fast_textures", now);
+        ini.setOn("no_readback_copies", now);
+        doneMessage = tr("CPU shortcuts" + (now ? ": on" : ": off"), "CPU 捷径" + (now ? "：开" : "：关"),
+                "Atalhos de CPU" + (now ? ": ligados" : ": desligados"));
     }
 
     private static long size(File f) {
