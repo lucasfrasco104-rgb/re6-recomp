@@ -26,24 +26,32 @@ import java.util.function.Supplier;
 // The optimization screen, between the start screen (game and data folders chosen) and the game. It shows the state of a few
 // switches of mhr.ini and what the port has cached in the data folder, and lets the user change or empty them before starting.
 // The switches are written the way the settings menu writes them (Ini.setOn: on is a "name = 1" line, off removes the line and
-// the old empty file), and the game reads them from the same file (most of them live, once a second; bc_astc at start-up):
+// the old empty file), and the game reads them from the same file (most of them live, once a second; bc_astc and the base
+// resolution at start-up):
 //   - no_shadows: the shadow maps are not drawn (Graphics > Shadows). Drawing them doubles the draw calls, so it costs both the
 //     GPU and the CPU: on a Mali-G57 MC2 the game falls to 15-22 fps with them on.
 //   - bc_astc: on a GPU without BC textures (Mali), BC textures stored as ASTC instead of decompressed to RGBA8 on the CPU.
 //     Less memory for the GPU, but every new texture is converted when it first appears: in the logs of this device the texture
 //     work of a frame went from a few ms to 3-5 seconds with it on, so it is off in the Fluency profile.
+//   - no_fsr: plain linear scaling to the screen instead of FSR 1. The scene is drawn at 640x360 but FSR (EASU + RCAS) works
+//     on the whole screen (2290x1080 on this device): ten times the pixels of the scene.
+//   - no_async_shaders: translate every shader where it is first used (a freeze once per new shader) instead of in the
+//     background while the draws that need it are skipped for a few frames (objects missing for a moment).
+//   - adpf_boost: the target of Android's performance hints is half the frame's period, so the system raises the CPU clocks
+//     (native, perf_hint.cpp; hotter, more battery).
 //   - no_af, no_motion_blur, no_lens_flare: anisotropic filtering, motion blur and lens flare off (less GPU work).
 //   - fast_textures, no_readback_copies: shortcuts that save CPU (textures cached by handle; GPU results not returned to the
 //     game). Turning them off is more accurate and costs frames.
 //   - async_present: the frame is shown by a thread of its own (CPU relief, up to one frame late).
-//   - 60fps: the 60 fps mode (the game's own cap is 30).
+//   - 60fps: the 60 fps mode (the game's own cap is 30). The screen of this device is 60 Hz: 60, 30 and 20 fps are the caps
+//     that pace evenly.
 // "Fluency" is for a weak GPU: no shadows, no ASTC, aniso / motion blur / lens flare off, 60 fps mode (uncapped), fast textures
-// kept. "Balanced" keeps the shadows on, ASTC on and 30 fps. Also, files in the data folder it can empty:
+// kept. "Turbo" is Fluency plus adpf_boost. "Balanced" keeps the shadows on, ASTC on and 30 fps. Also, files in the data folder
+// it can empty:
 //   - pipeline_skip.txt: pipelines whose build killed the game earlier are skipped from the next start (their objects are not
 //     drawn: missing limbs, faces). Deleting it makes the game try them all again.
 //   - shaders/: the shader cache (what keeps new shaders from stuttering: not to be emptied without a reason).
 //   - astc_cache/: the ASTC texture cache (the app's own storage, and the data folder's if astc_cache_in_data_folder is on).
-// The game itself (libnier.so) is untouched.
 // SetupActivity opens it as the last step before the game; with "manual" it was opened from the start screen's button and
 // the main button just goes back.
 public final class OptimizeActivity extends Activity {
@@ -113,9 +121,9 @@ public final class OptimizeActivity extends Activity {
         TextView title = text(tr("OPTIMIZATION", "优化", "OTIMIZAÇÃO"), 20, GOLD, true);
         title.setGravity(Gravity.CENTER);
         top.addView(title);
-        TextView intro = text(tr("Last step before the game. “Fluency” is for a weak GPU: it takes out what makes the game freeze.",
-                "启动游戏前的最后一步。“流畅”适合性能较弱的 GPU：去掉导致游戏卡顿的选项。",
-                "Última etapa antes do jogo. “Fluidez” é para GPU fraca: tira o que faz o jogo travar."), 14, CREAM, false);
+        TextView intro = text(tr("Last step before the game. “Turbo” takes out what makes the game freeze and asks Android for more CPU clock.",
+                "启动游戏前的最后一步。“极速”去掉导致卡顿的选项，并向安卓请求更高的 CPU 频率。",
+                "Última etapa antes do jogo. “Turbo” tira o que faz o jogo travar e pede mais clock de CPU ao Android."), 14, CREAM, false);
         intro.setGravity(Gravity.CENTER);
         intro.setPadding(0, dp(4), 0, 0);
         top.addView(intro);
@@ -145,24 +153,39 @@ public final class OptimizeActivity extends Activity {
         report.setPadding(0, dp(6), 0, dp(6));
         left.addView(report);
         TextView notes = text(tr(
-                "Fluency: no shadows, no ASTC, anisotropic filtering, motion blur and lens flare off, 60 fps mode (the game uses all the GPU and CPU it can). Keeps the fast-textures shortcut. Shadows draw the scene twice: on this GPU they bring the game down to 15-22 fps. ASTC converts each new texture when it first shows up and, in the logs, froze the game for seconds.\n\n"
+                "Turbo: Fluency plus a lower frame-time target for Android's performance hints, so the system raises the CPU clocks. Hotter and more battery; if the phone gets too hot, use Fluency.\n\n"
+                        + "Fluency: no shadows, no ASTC, anisotropic filtering, motion blur and lens flare off, 60 fps mode (the game uses all the GPU and CPU it can). Keeps the fast-textures shortcut. Shadows draw the scene twice: on this GPU they bring the game down to 15-22 fps. ASTC converts each new texture when it first shows up and, in the logs, froze the game for seconds.\n\n"
                         + "Balanced: shadows on, textures as ASTC, 30 fps. Prettier, but heavier.\n\n"
+                        + "FSR: smooths the 640x360 picture up to the whole screen, but it works on all of the screen's pixels (about ten times the scene's). Off is cheaper for the GPU and softer.\n\n"
+                        + "Async shaders: on, a new shader is translated in the background and what needs it is not drawn for a few frames. Off, the game freezes for a moment once per new shader but nothing goes missing.\n\n"
+                        + "CPU clock boost: the performance-hints target is half the frame's period.\n\n"
                         + "CPU shortcuts (fast textures, no GPU read-back): they save CPU. Off is more accurate but can cost frames.\n\n"
                         + "Async present: another thread shows the frame (CPU relief, up to one frame of delay).\n\n"
+                        + "FPS: the screen is 60 Hz, so 60, 30 and 20 pace evenly; 40 or 25 stutter.\n\n"
                         + "Skipped pipelines: a pipeline whose build crashed the driver is skipped from then on, so its objects are not drawn (missing arms, faces). Clearing the list makes the game try them again.\n\n"
                         + "Shader cache: it is what keeps new shaders from stuttering. Clear it only if it is corrupt.\n\n"
                         + "ASTC cache: converted textures; rebuilt as needed.",
-                "流畅：关闭阴影、ASTC、各向异性过滤、动态模糊和镜头光晕，使用 60 帧模式（游戏会尽可能用满 GPU 和 CPU）。保留快速纹理捷径。阴影需要把场景绘制两次：在这块 GPU 上会把游戏拖到 15-22 帧。ASTC 会在每张新纹理首次出现时转换，日志显示会卡住游戏好几秒。\n\n"
+                "极速：流畅配置，并把性能提示的帧时间目标调低，让系统提高 CPU 频率。更烫、更费电；如果手机太烫，请改用流畅。\n\n"
+                        + "流畅：关闭阴影、ASTC、各向异性过滤、动态模糊和镜头光晕，使用 60 帧模式（游戏会尽可能用满 GPU 和 CPU）。保留快速纹理捷径。阴影需要把场景绘制两次：在这块 GPU 上会把游戏拖到 15-22 帧。ASTC 会在每张新纹理首次出现时转换，日志显示会卡住游戏好几秒。\n\n"
                         + "均衡：开启阴影，纹理使用 ASTC，30 帧。画面更好，但更卡。\n\n"
+                        + "FSR：把 640x360 的画面放大到整个屏幕，但它处理屏幕的所有像素（约为场景的十倍）。关闭对 GPU 更轻，但画面更柔和。\n\n"
+                        + "异步着色器：开启时，新着色器在后台翻译，需要它的物体会有几帧不绘制。关闭时，每个新着色器会卡一下，但不会缺东西。\n\n"
+                        + "CPU 频率提升：性能提示的目标为帧周期的一半。\n\n"
                         + "CPU 捷径（快速纹理、不回读 GPU）：节省 CPU。关闭更精确，但可能降低帧率。\n\n"
                         + "异步呈现：由另一个线程显示画面（减轻 CPU，最多延迟一帧）。\n\n"
+                        + "帧率：屏幕为 60 Hz，所以 60、30、20 帧节奏均匀；40 或 25 帧会卡顿。\n\n"
                         + "跳过的管线：构建时让驱动崩溃的管线之后会被跳过，其模型不再绘制（缺手臂、缺脸）。清除列表后游戏会重新尝试。\n\n"
                         + "着色器缓存：它能避免新着色器造成卡顿。仅在缓存损坏时清除。\n\n"
                         + "ASTC 缓存：转换后的纹理，需要时会重新生成。",
-                "Fluidez: sem sombras, sem ASTC, anisotrópico, desfoque de movimento e lens flare desligados, modo 60 FPS (o jogo usa toda a GPU e CPU que puder). Mantém o atalho de texturas rápidas. As sombras desenham a cena duas vezes: nesta GPU derrubam o jogo para 15-22 FPS. O ASTC converte cada textura nova na primeira vez que ela aparece e, nos logs, travou o jogo por segundos.\n\n"
+                "Turbo: Fluidez mais um alvo de tempo de quadro menor nas pistas de desempenho do Android, para o sistema subir o clock da CPU. Esquenta mais e gasta mais bateria; se o celular esquentar demais, use a Fluidez.\n\n"
+                        + "Fluidez: sem sombras, sem ASTC, anisotrópico, desfoque de movimento e lens flare desligados, modo 60 FPS (o jogo usa toda a GPU e CPU que puder). Mantém o atalho de texturas rápidas. As sombras desenham a cena duas vezes: nesta GPU derrubam o jogo para 15-22 FPS. O ASTC converte cada textura nova na primeira vez que ela aparece e, nos logs, travou o jogo por segundos.\n\n"
                         + "Equilibrado: sombras ligadas, texturas em ASTC, 30 FPS. Mais bonito, mas mais pesado.\n\n"
+                        + "FSR: suaviza a imagem de 640x360 até a tela inteira, mas trabalha em todos os pixels da tela (cerca de dez vezes os da cena). Desligado, a GPU gasta menos e a imagem fica mais mole.\n\n"
+                        + "Shaders assíncronos: ligado, um shader novo é traduzido em segundo plano e o que depende dele não é desenhado por alguns quadros. Desligado, o jogo trava um instante a cada shader novo, mas nada some.\n\n"
+                        + "Boost de clock da CPU: o alvo das pistas de desempenho passa a ser metade do período do quadro.\n\n"
                         + "Atalhos de CPU (texturas rápidas, sem leitura de volta da GPU): poupam CPU. Desligados ficam mais precisos, mas podem custar FPS.\n\n"
                         + "Apresentação assíncrona: outra thread mostra o quadro (alívio de CPU, até um quadro de atraso).\n\n"
+                        + "FPS: a tela é de 60 Hz, então 60, 30 e 20 têm ritmo uniforme; 40 ou 25 engasgam.\n\n"
                         + "Pipelines ignorados: um pipeline cuja compilação travou o driver passa a ser pulado, então os objetos dele não são desenhados (sem braço, sem rosto). Limpar a lista faz o jogo tentar de novo.\n\n"
                         + "Cache de shaders: é ele que evita travadas com shaders novos. Limpe só se estiver corrompido.\n\n"
                         + "Cache ASTC: texturas convertidas; é refeito quando preciso."), 13, DIM, false);
@@ -177,7 +200,9 @@ public final class OptimizeActivity extends Activity {
         body.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         if (data != null) {
-            side(right, tr("Fluency (recommended)", "流畅（推荐）", "Fluidez (recomendado)"), v ->
+            side(right, tr("Turbo (max performance)", "极速（最高性能）", "Turbo (máximo desempenho)"), v ->
+                    work(() -> doneMessage, this::turbo));
+            side(right, tr("Fluency (cooler)", "流畅（更凉）", "Fluidez (mais fria)"), v ->
                     work(() -> doneMessage, this::fluency));
             side(right, tr("Balanced (prettier, heavier)", "均衡（更好看，更卡）", "Equilibrado (mais bonito, mais pesado)"), v ->
                     work(() -> doneMessage, this::balanced));
@@ -185,6 +210,12 @@ public final class OptimizeActivity extends Activity {
                     work(() -> doneMessage, () -> flip("no_shadows", true, "Shadows", "阴影", "Sombras")));
             side(right, tr("Textures as ASTC: on / off", "ASTC 纹理：开 / 关", "Texturas em ASTC: ligar / desligar"), v ->
                     work(() -> doneMessage, () -> flip("bc_astc", false, "Textures as ASTC", "ASTC 纹理", "Texturas em ASTC")));
+            side(right, tr("FSR upscaling: on / off", "FSR 放大：开 / 关", "FSR: ligar / desligar"), v ->
+                    work(() -> doneMessage, () -> flip("no_fsr", true, "FSR", "FSR", "FSR")));
+            side(right, tr("Async shaders: on / off", "异步着色器：开 / 关", "Shaders assíncronos: ligar / desligar"), v ->
+                    work(() -> doneMessage, () -> flip("no_async_shaders", true, "Async shaders", "异步着色器", "Shaders assíncronos")));
+            side(right, tr("CPU clock boost: on / off", "CPU 频率提升：开 / 关", "Boost de clock da CPU: ligar / desligar"), v ->
+                    work(() -> doneMessage, () -> flip("adpf_boost", false, "CPU clock boost", "CPU 频率提升", "Boost de clock da CPU")));
             side(right, tr("CPU shortcuts: on / off", "CPU 捷径：开 / 关", "Atalhos de CPU: ligar / desligar"), v ->
                     work(() -> doneMessage, this::shortcuts));
             side(right, tr("Async present: on / off", "异步呈现：开 / 关", "Apresentação assíncrona: ligar / desligar"), v ->
@@ -259,6 +290,9 @@ public final class OptimizeActivity extends Activity {
             String s = tr("mhr.ini", "mhr.ini", "mhr.ini") + "\n"
                     + line(tr("Shadows", "阴影", "Sombras"), !ini.on("no_shadows"))
                     + line(tr("Textures as ASTC", "ASTC 纹理", "Texturas ASTC"), ini.on("bc_astc"))
+                    + line(tr("FSR upscaling", "FSR 放大", "FSR"), !ini.on("no_fsr"))
+                    + line(tr("Async shaders", "异步着色器", "Shaders assíncronos"), !ini.on("no_async_shaders"))
+                    + line(tr("CPU clock boost", "CPU 频率提升", "Boost de clock CPU"), ini.on("adpf_boost"))
                     + line(tr("Fast textures", "快速纹理", "Texturas rápidas"), ini.on("fast_textures"))
                     + line(tr("No GPU read-back", "不回读 GPU", "Sem leitura GPU"), ini.on("no_readback_copies"))
                     + line(tr("Async present", "异步呈现", "Apres. assíncrona"), ini.on("async_present"))
@@ -300,6 +334,13 @@ public final class OptimizeActivity extends Activity {
         }, "Optimize").start();
     }
 
+    // Turbo: Fluency, and the performance hints asking for more CPU clock.
+    private void turbo() {
+        fluency();
+        new Ini(data).setOn("adpf_boost", true);
+        doneMessage = tr("Turbo profile applied.", "已应用极速配置。", "Perfil turbo aplicado.");
+    }
+
     // Fluency: for a weak GPU. No shadows, no ASTC, aniso / motion blur / lens flare off, 60 fps mode (uncapped), fast textures kept.
     private void fluency() {
         Ini ini = new Ini(data);
@@ -310,6 +351,7 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("no_lens_flare", true);
         ini.setOn("60fps", true);
         ini.setOn("fast_textures", true);
+        ini.setOn("adpf_boost", false);
         doneMessage = tr("Fluency profile applied.", "已应用流畅配置。", "Perfil de fluidez aplicado.");
     }
 
@@ -323,6 +365,7 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("no_lens_flare", true);
         ini.setOn("60fps", false);
         ini.setOn("fast_textures", true);
+        ini.setOn("adpf_boost", false);
         doneMessage = tr("Balanced profile applied.", "已应用均衡配置。", "Perfil equilibrado aplicado.");
     }
 
