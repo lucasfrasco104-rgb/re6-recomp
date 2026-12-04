@@ -43,7 +43,8 @@ import java.util.function.Supplier;
 //     itself (how older versions worked) or any other. Where the game files are goes in its rutas.txt (rutas.h).
 // files/game_folder.txt and files/carpeta.txt remember them; the game (GameActivity, a NativeActivity: libnier.so) reads
 // the data folder from carpeta.txt. Without game_folder.txt (an install from before), the game folder is the data folder.
-// After that, straight to the game. The app decrypts nothing and takes no NSP/XCI.
+// After that, straight to the game (through OptimizeActivity, the optimization screen, unless the user hid it). The app
+// decrypts nothing and takes no NSP/XCI.
 // Looks like the in-game settings menu: dark glass panels, accent outlines, light headings. Every page is the same frame: a title
 // and a line under it, the page itself (scrolls), a status line and the buttons at the bottom, above the system's bar.
 // With a controller: the d-pad moves the focus and A presses (Android turns A into DPAD_CENTER).
@@ -444,6 +445,8 @@ public final class SetupActivity extends Activity {
                     v -> showBrowser(dataOk ? data : null, true));
             if (first == null) first = changeData;
         }
+        if (dataOk) action(tr("Optimization", "优化"), false,
+                v -> startActivity(new Intent(this, OptimizeActivity.class).putExtra("manual", true)));
         action(tr("GPU driver", "GPU 驱动"), false, v -> startActivity(new Intent(this, DriverActivity.class)));
         if (message != null) say(message.get(), color);
         first.requestFocus();
@@ -470,7 +473,9 @@ public final class SetupActivity extends Activity {
                 return;
             }
         }
-        startActivity(new Intent(this, GameActivity.class));
+        // The optimization screen is the last stop before the game (it goes on to GameActivity by itself, or straight
+        // away when the user hid it)
+        startActivity(new Intent(this, OptimizeActivity.class));
         overridePendingTransition(0, 0);
         finish();
     }
