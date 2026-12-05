@@ -201,6 +201,7 @@ void destroy_swapchain(nvn::Window& w) {
     }
     w.images.clear();
     nvn::present_rotate::forget_targets();
+    nvn::hud::forget_blend_targets();
     if (w.swapchain) vkDestroySwapchainKHR(c->device, w.swapchain, nullptr);
     if (w.surface) vkDestroySurfaceKHR(c->instance, w.surface, nullptr);
     w.swapchain = VK_NULL_HANDLE;
