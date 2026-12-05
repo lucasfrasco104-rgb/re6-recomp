@@ -108,14 +108,34 @@ final class SettingsMenu {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout root = new LinearLayout(activity);
-        root.setOrientation(LinearLayout.VERTICAL);
+        root.setOrientation(LinearLayout.HORIZONTAL);
         root.setBackground(plate(PANEL, 2, 0));
 
-        // top bar: the title, where you are, and the X; under it the tabs, then a fine accent line
+        // The side rail (2026-12-05: RE6-themed, ice blue, approved by Eai): a slim vertical strip
+        // of round icon buttons hugging the left edge — one per section. Tapping one slides that
+        // section's rows in from the left; the game stays visible on the right of the window. Dark
+        // metal (ROW over PANEL) with an ice-blue divider; the active icon glows blue.
+        sections = new LinearLayout(activity);
+        sections.setOrientation(LinearLayout.VERTICAL);
+        sections.setGravity(Gravity.CENTER_HORIZONTAL);
+        sections.setPadding(dp(6), dp(10), dp(6), dp(10));
+        sections.setBackground(plate(ROW, 1, 0));
+        root.addView(sections, new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.MATCH_PARENT));
+        View divider = new View(activity);
+        divider.setBackgroundColor(EDGE);
+        root.addView(divider, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // The content column: top bar, rows, foot — everything that used to fill the window
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        root.addView(content, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        // top bar: the title, where you are, and the X; under it a fine accent line
         LinearLayout top = new LinearLayout(activity);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(12), dp(8), dp(8), dp(4));
         TextView title = text(tr("Settings", "设置"), 20, CREAM, true);
+        title.setLetterSpacing(0.12f);  // (stencil feel, like a RE6 case-file header)
         sub = text("", 15, DIM, false);
         TextView close = text("✕", 20, CREAM, false);
         close.setPadding(dp(10), dp(3), dp(10), dp(3));
@@ -124,7 +144,7 @@ final class SettingsMenu {
         top.addView(title);
         top.addView(sub, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         top.addView(close);
-        root.addView(top);
+        content.addView(top);
 
         folder = gameFolder(activity);
         gpu = GpuInfo.read(folder);
@@ -135,26 +155,19 @@ final class SettingsMenu {
         // have been assigned").
         Ini.applyMaliDefaults(folder, gpu.known && gpu.vendor == 0x13B5);
         ini = new Ini(folder);
-        sections = new LinearLayout(activity);
-        sections.setOrientation(LinearLayout.HORIZONTAL);
-        sections.setPadding(dp(8), 0, dp(8), 0);
-        android.widget.HorizontalScrollView tabs = new android.widget.HorizontalScrollView(activity);
-        tabs.setHorizontalScrollBarEnabled(false);
-        tabs.addView(sections);
-        root.addView(tabs);
-        root.addView(rule(EDGE, 1));
+        content.addView(rule(EDGE, 1));
         list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(12), dp(4), dp(12), dp(10));
         scroll = new ScrollView(activity);
         scroll.addView(list);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        content.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         // The strip at the foot: what to know about the settings
-        root.addView(rule(EDGE, 1));
+        content.addView(rule(EDGE, 1));
         TextView foot = text(tr("Changes are saved at once · some need a restart (they say so) · long-press an empty spot "
                 + "to hide or show the touch controls", "设置即时保存 · 部分需重启生效（说明里会注明）· 长按画面空白处可隐藏 / 显示触屏按键"), 12, DIM, false);
         foot.setPadding(dp(12), dp(5), dp(12), dp(6));
-        root.addView(foot);
+        content.addView(foot);
         build();
 
         dialog.setContentView(root);
@@ -173,7 +186,7 @@ final class SettingsMenu {
 
     // ---- sections -------------------------------------------------------------------------------------------------------
 
-    // The tabs (the last, Credits & Licenses, quieter); a row with "›" opens a page one level down
+    // The rail (the last, Credits & Licenses, quieter); a row with "›" opens a page one level down
     private String[] sectionNames() {
         return new String[] {tr("Controls", "操作"), tr("Graphics & Audio", "画面与声音"), tr("Gameplay", "游戏"),
                 tr("Multiplayer", "联机"), tr("Mods & Cheats", "模组与金手指"), tr("System", "系统"),
@@ -193,6 +206,12 @@ final class SettingsMenu {
         }, false);
     }
 
+    // The rail icons, one per section, in the same order as sectionNames(): gamepad, picture,
+    // target, people, biohazard (Mods, like the mockup), gear, info. The symbols render in the
+    // system font; FE0E forces text presentation for the ones that would otherwise go colour.
+    private static final String[] RAIL_ICONS = {"\uD83C\uDFAE", "\uD83D\uDDBC", "\uD83C\uDFAF",
+            "\uD83D\uDC65", "\u2623\uFE0E", "\u2699\uFE0E", "\u2139\uFE0E"};
+
     private void build() {
         String[] names = sectionNames();
         if (section < 0 || section >= names.length) section = 0;
@@ -201,25 +220,40 @@ final class SettingsMenu {
             final int k = i;
             boolean on = k == section;
             boolean credits = k == names.length - 1;
-            LinearLayout tab = new LinearLayout(activity);
-            tab.setOrientation(LinearLayout.VERTICAL);
-            tab.setGravity(Gravity.CENTER_HORIZONTAL);
-            TextView b = text(names[k], credits ? 13 : 14, on ? GOLD : (credits ? DIM : CREAM), on);
-            b.setPadding(dp(10), dp(8), dp(10), dp(6));
-            tab.addView(b);
-            View bar = new View(activity);  // (the selected tab: an accent bar under it)
-            bar.setBackgroundColor(on ? GOLD : Color.TRANSPARENT);
-            tab.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
-            tab.setOnClickListener(v -> {
+            TextView b = text(RAIL_ICONS[k], 24, on ? GOLD : (credits ? DIM : CREAM), on);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(6), dp(9), dp(6), dp(9));
+            if (on) {
+                b.setBackground(plate(EDGE, 1, 24));
+                b.setShadowLayer(dp(6), 0, 0, GOLD);  // (the active icon glows ice blue)
+            } else {
+                b.setBackgroundColor(Color.TRANSPARENT);
+            }
+            b.setOnClickListener(v -> {
                 section = k;
                 page = null;
                 build();
                 scroll.scrollTo(0, 0);
+                slideIn();
             });
-            sections.addView(tab, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+            sections.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+        // Close at the foot of the rail, so the menu can be dismissed without reaching the top bar
+        TextView closeRail = text("✕", 18, DIM, false);
+        closeRail.setGravity(Gravity.CENTER);
+        closeRail.setPadding(dp(6), dp(10), dp(6), dp(6));
+        closeRail.setOnClickListener(v -> dialog.dismiss());
+        sections.addView(closeRail, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         buildList();
+    }
+
+    // The content slides in from the left when a rail icon is tapped (the rail itself never moves)
+    private void slideIn() {
+        list.setAlpha(0f);
+        list.setTranslationX(-dp(24));
+        list.animate().alpha(1f).translationX(0f).setDuration(160).start();
     }
 
     private void buildList() {
