@@ -124,6 +124,11 @@ final class SettingsMenu {
         folder = gameFolder(activity);
         ini = new Ini(folder);
         gpu = GpuInfo.read(folder);
+        // The optimization bundle on by default (2026-12-05): an old mhr.ini doesn't name the new
+        // switches, and absent means off — so the player ran with them off. One-time migration (see
+        // Ini.applyMaliDefaults); re-read after it, the migration may have written the defaults.
+        Ini.applyMaliDefaults(folder, gpu.known && gpu.vendor == 0x13B5);
+        ini = new Ini(folder);
         sections = new LinearLayout(activity);
         sections.setOrientation(LinearLayout.HORIZONTAL);
         sections.setPadding(dp(10), 0, dp(10), 0);
@@ -233,8 +238,11 @@ final class SettingsMenu {
             case 1:
                 buildLowEnd();
                 buildDisplay();
-                header(tr("More", "更多"));
+                // Optimization first, as its own row (2026-12-05: Eai did not find it under "More" and said
+                // the new interface was not there — it was, one level down). The old path still works: the
+                // page is the same builder, only reached without opening "More" first.
                 pageRow(tr("Optimization", "优化"), tr("Profiles, dynamic resolution and Toaster mode.", "配置文件、动态分辨率与极低模式。"), this::buildOptimization);
+                header(tr("More", "更多"));
                 pageRow(tr("Filters", "滤镜"), tr("The VHS and PS1 looks and the colour filter.", "录像带滤镜、PS1 风格滤镜与色彩滤镜。"), this::buildFilters);
                 pageRow(tr("Graphics", "图形"), tr("Effects, detail and textures.", "特效、细节与纹理。"), this::buildGraphics);
                 pageRow(tr("Frame generation", "帧生成"), tr("Frames made between the game's.", "在游戏帧之间插入生成的帧。"), this::buildFrameGen);
@@ -346,7 +354,9 @@ final class SettingsMenu {
     // The low-end preset, shared by the Performance mode row above and the Optimization page's Toaster switch:
     // on it lowers the resolution (540p, 360p for Toaster) and never the frame rate; off puts back the
     // resolution, frame rate, fast textures and brightness you had. Turning Toaster on also lifts the picture
-    // brightness to 60 (the dark 360p picture) when it was 0; off puts it back.
+    // brightness to 20 (the dark 360p picture) when it was 0; off puts it back. 20, not 60: +60 lifts the
+    // blacks to grey and, at DR 0.50x with the shadows off, the whole picture washes out white (Eai's
+    // 2026-12-05 test); the runtime also caps the brightness at +20 while at 0.50x.
     private void setLowEnd(int v) {
         int was = lowEnd();
         if (v == was) return;
@@ -368,7 +378,16 @@ final class SettingsMenu {
             if (SLOW_CAPS.contains(chosen(FPS_CAPS)))
                 choose(FPS_CAPS, gpu.known && gpu.vendor == 0x13B5 ? "fps_30" : "60fps");
             put("fast_textures", true);
-            if (v == 2 && iniNumber("color_brightness") == 0) ini.set("color_brightness", "60");
+            if (v == 2 && iniNumber("color_brightness") == 0) ini.set("color_brightness", "20");
+            // The low-end preset now also turns the optimization bundle on (2026-12-05, on by
+            // default): before this, turning Toaster on left dynres_re6, gpu_unswizzle,
+            // vertex_cache_128, upload_budget and warmup_on_load off, and the player ran with
+            // none of them. Off (v == 0) leaves the bundle as it is.
+            put("dynres_re6", true);
+            put("gpu_unswizzle", true);
+            put("vertex_cache_128", true);
+            put("upload_budget", true);
+            put("warmup_on_load", true);
         }
         build();  // (the resolution and frame rate rows below show the new values)
     }
@@ -377,15 +396,19 @@ final class SettingsMenu {
     // Perfil: Original / Equilibrado Mali (30 FPS) / Torradeira (360p). FPS: locked at 30 on a Mali-G57.
     // Resolução dinâmica: the governor (runtime/src/nnsdk/nvn/window.cpp, dynres_re6). Modo torradeira: the
     // low-end preset above (360p). Limpar cache de pipelines: the driver cache and the warm-up records.
-    // Brilho no modo torradeira: the picture filter's brightness, 0-100 (the mockup shows 60%).
+    // Brilho no modo torradeira: the picture filter's brightness, 0-100 (20 is the Torradeira value now:
+    // 60 washed the picture out white at DR 0.50x, see picture_filter.cpp).
     private void buildOptimization() {
         choice(tr("Profile", "配置文件"),
                 tr("Three bundles of settings for this phone. Equilibrado Mali is the one for a Mali-G57: 30 fps, "
                         + "dynamic resolution, GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload "
                         + "budget and pipeline warm-up back on. "
-                        + "Torradeira is the plain low-end preset: 360p, no shadows, fast textures. Original is the "
-                        + "settings that ran best before, without the dynamic resolution.",
-                        "三组针对本设备的设置组合。Mali 均衡适合 Mali-G57：30 帧、动态分辨率、GPU 纹理解包、128 MB 顶点缓存、每帧纹理上传上限，并重新开启管线预热。极低是纯粹的低配预设：360p、无阴影、快速纹理。原始是之前运行最好的设置，不含动态分辨率。"),
+                        + "Torradeira is the same low-end preset, now also with dynamic resolution, GPU texture "
+                        + "unswizzle, 128 MB vertex cache, a per-frame texture upload budget and pipeline warm-up on "
+                        + "(they are on by default; the Dynamic resolution switch below turns the governor off). "
+                        + "Original is the settings that ran best before, also with that bundle on — what sets "
+                        + "Equilibrado Mali apart is the 360p low-end preset and the 30 fps lock.",
+                        "三组针对本设备的设置组合。Mali 均衡适合 Mali-G57：30 帧、动态分辨率、GPU 纹理解包、128 MB 顶点缓存、每帧纹理上传上限，并重新开启管线预热。极低是同样的低配预设，如今也开启动态分辨率、GPU 解包、128 MB 顶点缓存、每帧纹理上传上限和管线预热（这些默认开启；下面的动态分辨率开关可以关闭调节器）。原始是之前运行最好的设置，同样开启了这套优化——Mali 均衡的区别在于 360p 低配预设和 30 帧锁定。"),
                 new String[] {tr("Original", "原始"), tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）"),
                         tr("Torradeira (360p)", "极低（360p）")},
                 this::optProfile, v -> {
@@ -399,15 +422,17 @@ final class SettingsMenu {
                 tr("During the game, when the frame rate stays below 25 for 5 seconds the load steps down to 0.75x, "
                         + "and to 0.50x below 20; it only steps back up above 28 for 10 seconds. Heat steps it down the "
                         + "same way. At 0.75x the game is capped at 30 fps; at 0.50x the shadows go off until it recovers. "
+                        + "At 0.50x the picture filter's brightness is capped at +20 and a little contrast is added back, "
+                        + "so the picture does not wash out white. "
                         + "The overlay shows the level (DR 0,75x / DR 0,50x). RE6 has no live resolution of its own — "
                         + "its render size is fixed at start — so this steps the render load down instead. Applies at once.",
-                        "游戏中帧率持续 5 秒低于 25 时负载降至 0.75 倍，低于 20 时降至 0.50 倍；只有高于 28 持续 10 秒才回升。过热时同样会降低。0.75 倍时游戏限制为 30 帧，0.50 倍时阴影会暂时关闭直至恢复。悬浮窗会显示当前级别（DR 0,75x / DR 0,50x）。RE6 本身没有实时分辨率（渲染尺寸在启动时固定），因此这里降低的是渲染负载。立即生效。"),
+                        "游戏中帧率持续 5 秒低于 25 时负载降至 0.75 倍，低于 20 时降至 0.50 倍；只有高于 28 持续 10 秒才回升。过热时同样会降低。0.75 倍时游戏限制为 30 帧，0.50 倍时阴影会暂时关闭直至恢复。在 0.50 倍时画面滤镜亮度上限为 +20，并会补回一点对比度，以免画面发白。悬浮窗会显示当前级别（DR 0,75x / DR 0,50x）。RE6 本身没有实时分辨率（渲染尺寸在启动时固定），因此这里降低的是渲染负载。立即生效。"),
                 "dynres_re6", false);
         header(tr("Toaster mode", "极低模式"));
         toggle(tr("Toaster mode", "极低模式"),
-                tr("The low-end preset: 360p, no shadows, fast textures, and the brightness lifted to 60. Off puts "
+                tr("The low-end preset: 360p, no shadows, fast textures, and the brightness lifted to 20. Off puts "
                         + "back the resolution, frame rate and brightness you had.",
-                        "低配预设：360p、无阴影、快速纹理，亮度提至 60。关闭后恢复之前的分辨率、帧率和亮度。"),
+                        "低配预设：360p、无阴影、快速纹理，亮度提至 20。关闭后恢复之前的分辨率、帧率和亮度。"),
                 () -> lowEnd() == 2 ? 1 : 0, v -> setLowEnd(v == 1 ? 2 : 0));
         if (lowEnd() == 2)
             warn(tr("360p, no shadows and fast textures - the picture gets darker and grainier, that's the cost of performance",
@@ -426,15 +451,23 @@ final class SettingsMenu {
         note(tr("Pipeline cache: ", "管线缓存：") + pipelineCacheSize());
         header(tr("Brightness in Toaster mode", "极低模式亮度"));
         colourNumber(tr("Brightness", "亮度"),
-                tr("The picture filter's brightness, for the dark 360p picture. 60 is the Toaster value. Applies at once.",
-                        "画面滤镜亮度，用于偏暗的 360p 画面。60 为极低模式的推荐值。立即生效。"),
+                tr("The picture filter's brightness, for the dark 360p picture. 20 is the Toaster value. Applies at once.",
+                        "画面滤镜亮度，用于偏暗的 360p 画面。20 为极低模式的推荐值。立即生效。"),
                 "color_brightness", 0, 100, 5, " %");
     }
 
     // The Optimization profile, derived from the switches themselves (so the two screens never disagree):
     // Torradeira is the low-end preset on; Equilibrado Mali is that plus the Mali bundle; Original is the
-    // bundle that ran best, with the low-end preset off. Anything else reads as Original.
+    // bundle that ran best, with the low-end preset off. Anything else reads as Original. Since 2026-12-05
+    // the chosen profile is also written as opt_profile (applyOptProfile), because Torradeira and Mali
+    // now both run with the bundle on — the switches alone can no longer tell them apart. Old inis
+    // without the marker fall back to the switch inference below.
     private int optProfile() {
+        String profile = ini.get("opt_profile");
+        if ("mali".equals(profile)) return 1;
+        if ("torradeira".equals(profile)) return 2;
+        if ("original".equals(profile)) return 0;
+        if ("540p".equals(profile)) return 0;  // (no 540p row on this page; it read as Original before too)
         boolean mali = has("no_shadows") && !has("60fps") && has("fps_30") && has("fast_textures")
                 && has("no_readback_copies") && has("dynres_re6") && has("gpu_unswizzle") && has("vertex_cache_128")
                 && !has("single_thread_pipelines");
@@ -443,18 +476,26 @@ final class SettingsMenu {
     }
 
     private void applyOptProfile(int v) {
-        if (v == 1 || v == 2) setLowEnd(2);  // (360p; the brightness goes to 60 when it was 0)
+        if (v == 1 || v == 2) setLowEnd(2);  // (360p; the brightness goes to 20 when it was 0)
         else setLowEnd(0);  // (puts back the resolution and frame rate you had)
+        ini.set("opt_profile", v == 1 ? "mali" : v == 2 ? "torradeira" : "original");
         put("no_shadows", true);
         put("fast_textures", true);
         put("60fps", false);
         put("fps_30", true);
         put("no_readback_copies", true);
-        put("dynres_re6", v == 1);
-        put("gpu_unswizzle", v == 1);
-        put("vertex_cache_128", v == 1);
-        put("upload_budget", v == 1);  // (the per-frame deswizzle budget; Torradeira and Original leave it off)
-        put("warmup_on_load", v == 1);  // (the pipeline warm-up after a load; Torradeira and Original leave it off)
+        // The optimization bundle, on for every profile since 2026-12-05 (Eai: "ative tudo isso"):
+        // before this, Torradeira and Original turned dynres_re6, gpu_unswizzle, vertex_cache_128,
+        // upload_budget and warmup_on_load off, so a player on Torradeira ran with none of them (the
+        // 2026-12-05 14:13 log). The Dynamic resolution switch on this page still turns the governor
+        // off by hand; the other four stay on unless the player picks a profile that turns them off —
+        // none does any more. What still sets Equilibrado Mali apart is single_thread_pipelines off
+        // (warm-up can only run without it).
+        put("dynres_re6", true);
+        put("gpu_unswizzle", true);
+        put("vertex_cache_128", true);
+        put("upload_budget", true);  // (the per-frame deswizzle budget)
+        put("warmup_on_load", true);  // (the pipeline warm-up after a load)
         if (v == 1) put("single_thread_pipelines", false);  // (warm-up back on; Torradeira leaves it as it was)
         put("bc_astc", false);
         put("no_af", false);

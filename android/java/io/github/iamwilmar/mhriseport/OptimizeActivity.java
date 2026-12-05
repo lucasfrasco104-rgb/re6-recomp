@@ -38,8 +38,10 @@ import java.util.function.Supplier;
 //     128 MB vertex cache, and pipeline warm-up back on (single-thread
 //     pipelines off — that switch was on in the log's mhr.ini and it disables warm-up and async pipelines entirely).
 //     The resolution is the Toaster's 360p (low_end = 2, like the settings menu's Toaster switch).
-//   - "Torradeira (360p)": the plain low-end preset — 360p, no shadows, fast textures, 30 fps — without the
-//     dynamic resolution and the GPU unswizzle of the Mali profile.
+//   - "Torradeira (360p)": the plain low-end preset — 360p, no shadows, fast textures, 30 fps —
+//     and, since 2026-12-05, also the optimization bundle on (dynamic resolution, GPU unswizzle,
+//     128 MB vertex cache, upload budget, warm-up): before this it left them all off. Equilibrado
+//     Mali is the same, plus single-thread pipelines off so warm-up can run.
 //   - "Equilibrado 540p": the middle step between Toaster 360p and 720p, with fast textures off (accuracy over speed:
 //     fewer of the big blood patches, magnified particles and one-frame-late textures) and the same 30 fps governor.
 //   - Shadows on / off: drawing them doubles the draw calls and costs both the GPU and the CPU (15-22 fps here).
@@ -50,7 +52,9 @@ import java.util.function.Supplier;
 //   - Clear the shader cache (what keeps new shaders from stuttering: only if it is corrupt).
 //   - Clear the pipeline cache: the driver cache (pipelines.bin, ~67 MB) and the warm-up records; the next start
 //     rebuilds them, so use it only if a pipeline build keeps crashing.
-//   - Brighten (Toaster): the picture filter's brightness +60, for the dark, grainy 360p picture. Off puts it back to 0.
+//   - Brighten (Toaster): the picture filter's brightness +20, for the dark, grainy 360p picture. Off puts it back to 0.
+//     (20, not 60: +60 lifts the blacks to grey and washes the whole picture out white at DR 0.50x, with the
+//     shadows off — Eai's 2026-12-05 test; picture_filter.cpp also caps it at +20 while at 0.50x.)
 // The switches are written the way the settings menu writes them (Ini.setOn: on is a "name = 1" line, off removes the line and
 // the old empty file). SetupActivity opens it as the last step before the game; with "manual" it was opened from the start
 // screen's button and the main button just goes back.
@@ -85,6 +89,12 @@ public final class OptimizeActivity extends Activity {
         // the first start the GPU is unknown and nothing is hidden.
         GpuInfo gpu = GpuInfo.read(data);
         maliGpu = gpu.known && gpu.vendor == 0x13B5;
+        // The optimization bundle on by default (2026-12-05): an old mhr.ini doesn't name the new
+        // switches, and absent means off — so the player ran with them off. One-time migration (see
+        // Ini.applyMaliDefaults); on a known Mali GPU it also applies the Equilibrado Mali profile
+        // itself when no profile was ever chosen. Before the hide check, so it runs even when this
+        // screen is hidden and the game starts straight away.
+        Ini.applyMaliDefaults(data, maliGpu);
         if (!manual && prefs().getBoolean(HIDE, false)) {
             launch();
             return;
@@ -170,29 +180,29 @@ public final class OptimizeActivity extends Activity {
         TextView notes = text(tr(
                 "Equilibrado Mali (30 FPS) (recommended on this GPU): 30 fps, dynamic resolution (the load steps down to 0.75x/0.50x when the frame rate stays low), GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload budget, and pipeline warm-up back on. 60 fps is not offered on a Mali-G57: the log shows 25 fps average and 1% low of 9-15 at 60 fps on.\n\n"
                         + "Equilibrado 540p: the middle step between Toaster 360p and 720p, with fast textures off, so the picture is sharper and darker areas grain less. The dark, grainy look of Toaster is mostly the 360p upscaled to a wide screen, with fast textures and no shadows or filtering — it is the cost of the frame rate, not a bug in the game.\n\n"
-                        + "Torradeira (360p): the plain low-end preset — 360p, no shadows, fast textures, 30 fps — without the dynamic resolution and the GPU unswizzle. It is what the settings menu's Toaster switch does.\n\n"
-                        + "Original: no shadows, fast textures, no GPU read-back, 30 fps; the rest back to the defaults. In the logs, textures as ASTC froze the game for seconds and the CPU clock boost overheated the phone.\n\n"
+                        + "Torradeira (360p): the plain low-end preset — 360p, no shadows, fast textures, 30 fps — now also with dynamic resolution, GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload budget and pipeline warm-up on. They are on by default; the Dynamic FPS button below turns the governor off. Equilibrado Mali is the same, plus single-thread pipelines off so warm-up can run. It is what the settings menu's Toaster switch does.\n\n"
+                        + "Original: no shadows, fast textures, no GPU read-back, 30 fps; the optimization bundle (dynamic resolution, GPU unswizzle, 128 MB vertex cache, upload budget, warm-up) on by default. In the logs, textures as ASTC froze the game for seconds and the CPU clock boost overheated the phone.\n\n"
                         + "Shadows: they draw the scene twice, so they cost both the GPU and the CPU (15-22 fps on this GPU).\n\n"
                         + "Dynamic resolution: when the frame rate stays below 25 for 5 seconds the load steps down to 0.75x (30 fps cap), and to 0.50x (shadows off) below 20; it only steps back up above 28 for 10 seconds. Heat steps it down the same way. RE6 has no live resolution control (its render size is fixed at start, unlike MH Rise), so this steps the render load instead — the resolution itself is chosen by the profile, for the next start.\n\n"
-                        + "Brighten (Toaster): picture brightness +60, for the dark 360p picture. It does not fix the grain, it only lifts the blacks.\n\n"
+                        + "Brighten (Toaster): picture brightness +20, for the dark 360p picture. It does not fix the grain, it only lifts the blacks.\n\n"
                         + "Skipped pipelines: a pipeline whose build crashed the driver is skipped from then on, so its objects are not drawn (missing arms, faces). Clearing the list makes the game try them again.\n\n"
                         + "Shader cache: it is what keeps new shaders from stuttering. Clear it only if it is corrupt. Pipeline cache: the driver cache (~67 MB) is saved in the background, at most every 10 min on Mali; clearing it only makes the next start rebuild it.",
                 "Mali 均衡（30 帧）（这块 GPU 推荐）：30 帧、动态分辨率（帧率持续偏低时负载降至 0.75 倍/0.50 倍），GPU 纹理解包，128 MB 顶点缓存、每帧纹理上传上限，并重新开启管线预热。Mali-G57 上不提供 60 帧：日志显示平均 25 帧，1% 最低帧为 9-15。\n\n"
                         + "均衡 540p：360p 与 720p 之间的中间档，关闭快速纹理，画面更清晰，暗部颗粒更少。极低模式画面发暗、有颗粒，主要是 360p 放大到宽屏、快速纹理且无阴影和滤波造成的，是帧率的代价，不是游戏本身的问题。\n\n"
-                        + "极低（360p）：纯粹的低配预设——360p、无阴影、快速纹理、30 帧，不含动态分辨率与 GPU 解包，与设置菜单里的极低开关相同。\n\n"
-                        + "原始：关闭阴影，快速纹理，不回读 GPU，30 帧；其余恢复默认。日志显示，ASTC 纹理会让游戏卡住好几秒，CPU 频率提升会让手机过热。\n\n"
+                        + "极低（360p）：纯粹的低配预设——360p、无阴影、快速纹理、30 帧，如今也开启动态分辨率、GPU 解包、128 MB 顶点缓存、每帧纹理上传上限和管线预热。这些默认开启；下面的动态帧率按钮可以关闭调节器。Mali 均衡与之相同，另有关闭单线程管线以便预热运行。与设置菜单里的极低开关相同。\n\n"
+                        + "原始：关闭阴影，快速纹理，不回读 GPU，30 帧；优化套件（动态分辨率、GPU 解包、128 MB 顶点缓存、上传上限、预热）默认开启。日志显示，ASTC 纹理会让游戏卡住好几秒，CPU 频率提升会让手机过热。\n\n"
                         + "阴影：会把场景绘制两次，因此 GPU 和 CPU 都会受影响（这块 GPU 上为 15-22 帧）。\n\n"
                         + "动态分辨率：帧率持续 5 秒低于 25 时负载降至 0.75 倍（限制 30 帧），低于 20 时降至 0.50 倍（关闭阴影）；只有高于 28 持续 10 秒才回升。过热时同样会降低。RE6 没有实时分辨率控制（渲染尺寸在启动时固定，与 MH Rise 不同），所以这里降低的是渲染负载，分辨率由配置决定，下次启动生效。\n\n"
-                        + "提亮（极低）：画面亮度 +60，适合发暗的 360p 画面。不能消除颗粒，只能提亮暗部。\n\n"
+                        + "提亮（极低）：画面亮度 +20，适合发暗的 360p 画面。不能消除颗粒，只能提亮暗部。\n\n"
                         + "跳过的管线：构建时让驱动崩溃的管线之后会被跳过，其模型不再绘制（缺手臂、缺脸）。清除列表后游戏会重新尝试。\n\n"
                         + "着色器缓存：它能避免新着色器造成卡顿。仅在缓存损坏时清除。管线缓存：驱动缓存（约 67 MB）在后台保存，Mali 上最多每 10 分钟一次；清除后下次启动会重新生成。",
                 "Equilibrado Mali (30 FPS) (recomendado nesta GPU): 30 FPS, resolução dinâmica (a carga cai para 0,75x/0,5x quando o FPS fica baixo), unswizzle de texturas na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro, e pré-aquecimento de pipelines de volta. 60 FPS não é oferecido num Mali-G57: o log mostra média de 25 FPS e 1% low de 9-15 com 60 FPS ligado.\n\n"
                         + "Equilibrado 540p: o meio-termo entre Torradeira 360p e 720p, com texturas rápidas desligadas, então a imagem fica mais nítida e as áreas escuras granuladas diminuem. O visual escuro e granulado da Torradeira é, em grande parte, o 360p ampliado para a tela larga, com texturas rápidas e sem sombras nem filtragem — é o custo do FPS, não um bug do jogo.\n\n"
-                        + "Torradeira (360p): o preset simples de baixo desempenho — 360p, sem sombras, texturas rápidas, 30 FPS — sem a resolução dinâmica e o unswizzle na GPU. É o mesmo que o interruptor Torradeira do menu de configurações.\n\n"
-                        + "Original: sem sombras, texturas rápidas, sem leitura de volta da GPU, 30 FPS; o resto volta ao padrão. Nos logs, texturas em ASTC travaram o jogo por segundos e o boost de clock da CPU esquentou o celular.\n\n"
+                        + "Torradeira (360p): o preset simples de baixo desempenho — 360p, sem sombras, texturas rápidas, 30 FPS — agora também com resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento de pipelines ligado. Eles ficam ligados por padrão; o botão de FPS dinâmico abaixo desliga o governador. Equilibrado Mali é o mesmo, mais o single-thread de pipelines desligado para o pré-aquecimento rodar. É o mesmo que o interruptor Torradeira do menu de configurações.\n\n"
+                        + "Original: sem sombras, texturas rápidas, sem leitura de volta da GPU, 30 FPS; o conjunto de otimização (resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload, pré-aquecimento) ligado por padrão. Nos logs, texturas em ASTC travaram o jogo por segundos e o boost de clock da CPU esquentou o celular.\n\n"
                         + "Sombras: desenham a cena duas vezes, então pesam na GPU e na CPU (15-22 FPS nesta GPU).\n\n"
                         + "Resolução dinâmica: quando o FPS fica abaixo de 25 por 5 segundos a carga cai para 0,75x (trava em 30 FPS), e para 0,5x (sombras desligadas) abaixo de 20; só volta a subir acima de 28 por 10 segundos. O calor faz cair do mesmo jeito. O RE6 não tem controle de resolução ao vivo (o tamanho da renderização é fixado na inicialização, diferente do MH Rise), então isto reduz a carga de renderização — a resolução em si é escolhida pelo perfil, para a próxima inicialização.\n\n"
-                        + "Clarear (Torradeira): brilho da imagem +60, para a imagem escura do 360p. Não tira o granulado, só levanta os pretos.\n\n"
+                        + "Clarear (Torradeira): brilho da imagem +20, para a imagem escura do 360p. Não tira o granulado, só levanta os pretos.\n\n"
                         + "Pipelines ignorados: um pipeline cuja compilação travou o driver passa a ser pulado, então os objetos dele não são desenhados (sem braço, sem rosto). Limpar a lista faz o jogo tentar de novo.\n\n"
                         + "Cache de shaders: é ele que evita travadas com shaders novos. Limpe só se estiver corrompido. Cache de pipelines: a cache do driver (~67 MB) é salva em segundo plano, no máximo a cada 10 min no Mali; limpar só faz a próxima inicialização reconstruir."), 13, DIM, false);
         notes.setLineSpacing(dp(2), 1);
@@ -294,18 +304,30 @@ public final class OptimizeActivity extends Activity {
             long shaders = size(new File(data, "shaders"));
             int skipped = countLines(new File(data, "pipeline_skip.txt"));
             Ini ini = new Ini(data);
-            boolean mali = ini.on("no_shadows") && !ini.on("60fps") && ini.on("fps_30") && ini.on("fast_textures")
-                    && ini.on("no_readback_copies") && ini.on("dynres_re6") && ini.on("gpu_unswizzle")
-                    && ini.on("vertex_cache_128") && !ini.on("single_thread_pipelines")
-                    && "2".equals(ini.get("low_end"));
-            boolean torradeira = "2".equals(ini.get("low_end")) && ini.on("resolution_360") && !ini.on("dynres_re6")
-                    && !ini.on("gpu_unswizzle");
-            boolean balanced = ini.on("resolution_540") && !ini.on("resolution_360") && ini.on("no_shadows")
-                    && !ini.on("60fps") && ini.on("fps_30") && !ini.on("fast_textures") && ini.on("dynres_re6");
-            boolean original = ini.on("no_shadows") && !ini.on("60fps") && ini.on("fps_30") && ini.on("fast_textures")
-                    && ini.on("no_readback_copies") && !ini.on("dynres_re6") && !ini.on("bc_astc") && !ini.on("no_af")
-                    && !ini.on("no_motion_blur") && !ini.on("no_lens_flare") && !ini.on("adpf_boost") && !ini.on("no_fsr")
-                    && !ini.on("no_async_shaders") && !ini.on("async_present");
+            // The profile, from the opt_profile marker when there is one (applyOptProfile / the
+            // profile buttons write it): since 2026-12-05 Torradeira and Mali both run with the
+            // bundle on, so the switches alone can no longer tell them apart. Old inis without the
+            // marker fall back to the switch inference below.
+            String profile = ini.get("opt_profile");
+            boolean mali = "mali".equals(profile);
+            boolean torradeira = "torradeira".equals(profile);
+            boolean balanced = "540p".equals(profile);
+            boolean original = "original".equals(profile);
+            if (profile == null) {
+                mali = ini.on("no_shadows") && !ini.on("60fps") && ini.on("fps_30") && ini.on("fast_textures")
+                        && ini.on("no_readback_copies") && ini.on("dynres_re6") && ini.on("gpu_unswizzle")
+                        && ini.on("vertex_cache_128") && !ini.on("single_thread_pipelines")
+                        && "2".equals(ini.get("low_end"));
+                // Torradeira now also runs with the bundle on (2026-12-05), so it is low-end 2 + 360p
+                // that is not Mali; Original is the bundle without the low-end preset, dynres included.
+                torradeira = "2".equals(ini.get("low_end")) && ini.on("resolution_360") && !mali;
+                balanced = ini.on("resolution_540") && !ini.on("resolution_360") && ini.on("no_shadows")
+                        && !ini.on("60fps") && ini.on("fps_30") && !ini.on("fast_textures") && ini.on("dynres_re6");
+                original = ini.on("no_shadows") && !ini.on("60fps") && ini.on("fps_30") && ini.on("fast_textures")
+                        && ini.on("no_readback_copies") && !ini.on("bc_astc") && !ini.on("no_af")
+                        && !ini.on("no_motion_blur") && !ini.on("no_lens_flare") && !ini.on("adpf_boost") && !ini.on("no_fsr")
+                        && !ini.on("no_async_shaders") && !ini.on("async_present");
+            }
             SpannableStringBuilder b = new SpannableStringBuilder();
             append(b, tr("Profile: ", "配置：", "Perfil: ") + (mali ? tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）", "Equilibrado Mali (30 FPS)")
                     : torradeira ? tr("Torradeira (360p)", "极低（360p）", "Torradeira (360p)")
@@ -365,15 +387,23 @@ public final class OptimizeActivity extends Activity {
 
     // The settings this device ran best with, and every switch the optimization experiments touched back to its default.
     // 2026-12-05: 60 fps is no longer part of it — the log shows 25 fps average and GPU ~35 ms/frame, so the
-    // 60 fps mode only made the frame pacing worse; 30 fps it is, with the dynamic governor left off.
+    // 60 fps mode only made the frame pacing worse; 30 fps it is. And the optimization bundle is on by
+    // default now (Eai: "ative tudo isso") — dynres, GPU unswizzle, 128 MB vertex cache, upload budget,
+    // warm-up — so Original no longer leaves them off; the Dynamic FPS button on this screen still
+    // turns the governor off by hand.
     private void original() {
         Ini ini = new Ini(data);
+        ini.set("opt_profile", "original");
         ini.setOn("no_shadows", true);
         ini.setOn("60fps", false);
         ini.setOn("fps_30", true);
         ini.setOn("fast_textures", true);
         ini.setOn("no_readback_copies", true);
-        ini.setOn("dynres_re6", false);
+        ini.setOn("dynres_re6", true);
+        ini.setOn("gpu_unswizzle", true);
+        ini.setOn("vertex_cache_128", true);
+        ini.setOn("upload_budget", true);
+        ini.setOn("warmup_on_load", true);
         ini.setOn("bc_astc", false);
         ini.setOn("no_af", false);
         ini.setOn("no_motion_blur", false);
@@ -393,6 +423,7 @@ public final class OptimizeActivity extends Activity {
     // the skip list in Settings > Performance can turn single-thread pipelines back on.
     private void mali() {
         Ini ini = new Ini(data);
+        ini.set("opt_profile", "mali");
         saveLowEndPrev(ini);
         ini.set("low_end", "2");
         ini.setOn("resolution_1080", false);
@@ -425,10 +456,13 @@ public final class OptimizeActivity extends Activity {
     }
 
     // The plain low-end preset (the settings menu's Toaster switch, and the approved screen's Torradeira
-    // profile): 360p, no shadows, fast textures, 30 fps — without the dynamic resolution and the GPU
-    // unswizzle of the Mali profile.
+    // profile): 360p, no shadows, fast textures, 30 fps — and, since 2026-12-05, also the optimization
+    // bundle on (dynamic resolution, GPU unswizzle, 128 MB vertex cache, upload budget, warm-up): before
+    // this it left them all off, and the player ran with none of them. What still sets Equilibrado
+    // Mali apart is single_thread_pipelines off, so warm-up can run.
     private void torradeira() {
         Ini ini = new Ini(data);
+        ini.set("opt_profile", "torradeira");
         saveLowEndPrev(ini);
         ini.set("low_end", "2");
         ini.setOn("resolution_1080", false);
@@ -440,11 +474,11 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("fps_30", true);
         ini.setOn("fast_textures", true);
         ini.setOn("no_readback_copies", true);
-        ini.setOn("dynres_re6", false);
-        ini.setOn("gpu_unswizzle", false);
-        ini.setOn("vertex_cache_128", false);
-        ini.setOn("upload_budget", false);
-        ini.setOn("warmup_on_load", false);
+        ini.setOn("dynres_re6", true);
+        ini.setOn("gpu_unswizzle", true);
+        ini.setOn("vertex_cache_128", true);
+        ini.setOn("upload_budget", true);
+        ini.setOn("warmup_on_load", true);
         toasterBrightness(ini);
         doneMessage = tr("Torradeira restored: 360p, no shadows, fast textures, 30 fps.",
                 "已恢复极低设置：360p、无阴影、快速纹理、30 帧。",
@@ -472,7 +506,7 @@ public final class OptimizeActivity extends Activity {
         ini.set("low_end_prev_bright", ini.get("color_brightness"));
     }
 
-    // The Toaster brightness: 60 when it was 0 (the dark 360p picture), untouched otherwise.
+    // The Toaster brightness: 20 when it was 0 (the dark 360p picture), untouched otherwise.
     private void toasterBrightness(Ini ini) {
         int bright = 0;
         try {
@@ -480,7 +514,7 @@ public final class OptimizeActivity extends Activity {
         } catch (RuntimeException e) {
             bright = 0;
         }
-        if (bright == 0) ini.set("color_brightness", "60");
+        if (bright == 0) ini.set("color_brightness", "20");
     }
 
     // The middle step between Toaster 360p and 720p: 540p (low_end = 1), no shadows, 30 fps with the dynamic
@@ -488,6 +522,7 @@ public final class OptimizeActivity extends Activity {
     // one-frame-late textures), GPU unswizzle on.
     private void balanced540() {
         Ini ini = new Ini(data);
+        ini.set("opt_profile", "540p");
         saveLowEndPrev(ini);
         ini.set("low_end", "1");
         ini.setOn("resolution_1080", false);
@@ -501,7 +536,7 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("no_readback_copies", true);
         ini.setOn("dynres_re6", true);
         ini.setOn("gpu_unswizzle", true);
-        ini.setOn("vertex_cache_128", false);
+        ini.setOn("vertex_cache_128", true);
         ini.setOn("upload_budget", true);
         ini.setOn("warmup_on_load", true);
         ini.setOn("single_thread_pipelines", false);
@@ -510,7 +545,7 @@ public final class OptimizeActivity extends Activity {
                 "Equilibrado 540p restaurado: 540p, 30 FPS, resolução dinâmica, texturas rápidas desligadas.");
     }
 
-    // The picture filter's brightness, +60 for the dark 360p picture, back to 0 on the second press.
+    // The picture filter's brightness, +20 for the dark 360p picture, back to 0 on the second press.
     private void brighten() {
         Ini ini = new Ini(data);
         int now = 0;
@@ -519,9 +554,9 @@ public final class OptimizeActivity extends Activity {
         } catch (RuntimeException e) {
             now = 0;
         }
-        int next = now > 0 ? 0 : 60;
+        int next = now > 0 ? 0 : 20;
         ini.set("color_brightness", next == 0 ? null : String.valueOf(next));
-        doneMessage = tr("Brightness: " + (next == 0 ? "0" : "+60") + ".", "亮度：" + (next == 0 ? "0" : "+60") + "。", "Brilho: " + (next == 0 ? "0" : "+60") + ".");
+        doneMessage = tr("Brightness: " + (next == 0 ? "0" : "+20") + ".", "亮度：" + (next == 0 ? "0" : "+20") + "。", "Brilho: " + (next == 0 ? "0" : "+20") + ".");
     }
 
     // The driver pipeline cache and the warm-up records: the next start rebuilds both.
