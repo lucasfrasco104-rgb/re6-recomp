@@ -71,6 +71,60 @@ final class Ini {
         set(name, on ? "1" : null);
     }
 
+    // The Mali optimization bundle, on by default (2026-12-05, Eai: "ative tudo isso"):
+    // dynres_re6, gpu_unswizzle, vertex_cache_128, upload_budget, warmup_on_load. Before this,
+    // an old mhr.ini simply didn't name them, and absent means off in the runtime (ini.h) — so a
+    // player on the Torradeira preset ran with every one of them off (the 2026-12-05 14:13 log:
+    // dynres_re6 off, vertex_cache_128 off, upload_budget off, 60fps on, in-game 22.6 fps).
+    // Runs once (opt_defaults_v1): after that, a switch the player turned off stays off, because
+    // the marker is already there — the Dynamic resolution switch in the Optimization page, for
+    // example, keeps working. "Restore defaults" in the settings menu deletes mhr.ini, which also
+    // deletes the marker, so the next start applies the defaults again — that is the point of
+    // "defaults". On a known Mali GPU it also applies the Equilibrado Mali profile itself (low_end
+    // 2, 360p, 30 fps, single-thread pipelines off so warm-up can run — request_warmup() is a
+    // no-op while single_thread_pipelines is on) when no profile was ever chosen (no opt_profile
+    // key yet); on other GPUs it only turns the bundle on and leaves the resolution and frame
+    // rate the player had. The GPU is only known after the first game start (gpu.txt), so on a
+    // very first run the Mali profile applies on the next start, once the GPU is known.
+    static void applyMaliDefaults(File folder, boolean maliGpu) {
+        if (folder == null) return;
+        Ini ini = new Ini(folder);
+        if (ini.get("opt_defaults_v1") != null) return;
+        ini.setOn("dynres_re6", true);
+        ini.setOn("gpu_unswizzle", true);
+        ini.setOn("vertex_cache_128", true);
+        ini.setOn("upload_budget", true);
+        ini.setOn("warmup_on_load", true);
+        if (maliGpu) {
+            ini.setOn("single_thread_pipelines", false);
+            ini.setOn("60fps", false);
+            ini.setOn("fps_30", true);
+            if (ini.get("opt_profile") == null) {
+                ini.set("low_end", "2");
+                ini.setOn("resolution_1080", false);
+                ini.setOn("resolution_900", false);
+                ini.setOn("resolution_540", false);
+                ini.setOn("resolution_360", true);
+                ini.setOn("no_shadows", true);
+                ini.setOn("fast_textures", true);
+                ini.setOn("no_readback_copies", true);
+                int bright = 0;
+                try {
+                    bright = Integer.parseInt(ini.get("color_brightness"));
+                } catch (RuntimeException e) {
+                    bright = 0;
+                }
+                if (bright == 0) ini.set("color_brightness", "20");
+                // O valor antigo da Torradeira era 60 e lavava a tela (branco, sem contraste) no DR 0.50x
+                // (teste 2026-12-05 14:22): 60 só chegava aí pelo nosso próprio código, nunca por escolha
+                // do jogador (o padrão do slider é 0), então a migração baixa para 20 uma única vez.
+                else if (bright == 60) ini.set("color_brightness", "20");
+                ini.set("opt_profile", "mali");
+            }
+        }
+        ini.set("opt_defaults_v1", "1");
+    }
+
     // Everything back to the defaults: the ini goes, and so do the old empty files of the given switches.
     void reset(String[] oldFiles) {
         values.clear();

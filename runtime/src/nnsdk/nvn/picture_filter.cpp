@@ -46,6 +46,24 @@ const Settings& settings() {
     n.tint = number("color_tint", -100, 100);
     n.contrast = number("color_contrast", -100, 100);
     n.brightness = number("color_brightness", -100, 100);
+    // Tela branca/lavada (teste do Eai 2026-12-05 14:22, DR 0.50x SEM SOMBRAS, 21 FPS): em 0.50x o
+    // governador desliga as sombras e a imagem já fica plana; o brilho do modo Torradeira (+60, ou
+    // seja +0.30 em cada canal em colour_matrix) levanta os pretos para cinza e a tela inteira fica
+    // branca e sem contraste. Por isso, no nível 0.50x o brilho efetivo fica limitado a +20 e um
+    // pouco de contraste volta — o valor que o jogador escolheu continua guardado no mhr.ini e vale
+    // de novo quando o nível subir. (dynres_level() está em commands.h, já incluído acima.)
+    static int logged_level = -1;
+    if (nvn::dynres_level() == 50) {
+        if (n.brightness > 20.0f) n.brightness = 20.0f;
+        if (n.contrast < 10.0f) n.contrast = 10.0f;
+        if (logged_level != 50) {
+            NVN_LOG("filtros de imagen: DR 0.50x, sem sombras: brilho limitado a +20 e contraste +10 "
+                    "para a imagem não ficar branca e lavada\n");
+            logged_level = 50;
+        }
+    } else {
+        logged_level = nvn::dynres_level();
+    }
     if (n.any() != s.any()) NVN_LOG("filtros de imagen: %s\n", n.any() ? "encendidos" : "apagados");
     s = n;
     return s;

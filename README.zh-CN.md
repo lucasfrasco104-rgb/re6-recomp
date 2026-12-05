@@ -13,7 +13,7 @@
 ## 快速开始
 
 1. **导出游戏**：用自己的 Switch 导出《生化危机6》**本体 1.0.0 或 1.0.2 更新版**的 `exefs` 和 `romfs`（1.0.2 加入了体感瞄准，[怎么做](#1-准备游戏文件)）。
-2. **装 app**：从 [Releases](https://github.com/MithrandirTheBrave/re6-recomp/releases) 下载 `re6port-vX.Y.Z.apk` 安装，核对 SHA-256。
+2. **装 app**：从 [Releases](https://github.com/MithrandirTheBrave/re6-recomp/releases) 下载 `RE6-Recomp.apk` 安装，核对 SHA-256。
 3. **首次设置**：授权文件访问 → 选游戏文件夹 → 选数据文件夹 → 选 GPU 驱动（[说明](#2-安装和首次设置)）。
 4. **开玩**。第一次进新场景会因为编译着色器短暂卡一下，之后就好了。
 
@@ -181,7 +181,7 @@ app 会核对 `main` 的 build ID（1.0.0 是 `2a797a895c35383b0c8052bc6e2b281b`
 bash tools/setup.sh         # 下载第三方源码到 third_party/
 bash tools/shaders.sh       # 编译运行时的 compute 着色器
 bash tools/build_ffmpeg.sh  # 可选：FFmpeg MP4 解复用（视频备用方案）
-bash tools/build_apk.sh     # 输出 build/re6port.apk
+bash tools/build_apk.sh     # 输出 build/RE6-Recomp.apk
 ```
 
 `build_apk.sh` 的环境变量：`PACKAGE` / `LABEL` 换包名与其他版本共存；`RELEASE=1` 配合 `KEYSTORE` / `KEY_ALIAS` 打签名正式版；`LUA_LAB=1` 带上 Lua 运行时。GitHub 工作流（`.github/workflows/build.yml`）执行的也是这几步。

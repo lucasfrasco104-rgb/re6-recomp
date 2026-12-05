@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #include <unistd.h>
 
@@ -348,6 +350,41 @@ struct Decoder::Impl {
     bool eos_out = false, stopped = false;
     int id = 0, input_callbacks = 0;  // diagnosis (2026-11-28, every other title loop without frames)
     int acq_in = 0, acq_out = 0;
+    // Crash guard (2026-12-05, RE6 logo, SIGSEGV signal 11 at 0x0 in 'AudioVideoInput' at 33.5 s, right after the
+    // logo was skipped and decoder #2 was destroyed after 2 frames): the thread that feeds the decoder and the
+    // thread that destroys it are not the same one, and MediaCodec's callbacks come from a third thread. The
+    // destructor used to delete Impl while one of them was still inside it. closing is set first; every public
+    // call and every callback counts itself in in_use / callbacks and refuses to start once closing is set, and
+    // the destructor waits for the counters to drain before freeing anything.
+    std::atomic<bool> closing{false};
+    std::atomic<int> in_use{0};
+    std::atomic<int> callbacks{0};
+    struct Use {
+        Impl* d;
+        bool ok;
+        explicit Use(Impl* d_) : d(d_) {
+            ok = !d->closing.load(std::memory_order_acquire);
+            if (ok) d->in_use.fetch_add(1, std::memory_order_relaxed);
+        }
+        ~Use() {
+            if (ok) d->in_use.fetch_sub(1, std::memory_order_relaxed);
+        }
+        Use(const Use&) = delete;
+        Use& operator=(const Use&) = delete;
+    };
+    struct CallbackUse {
+        Impl* d;
+        bool ok;
+        explicit CallbackUse(Impl* d_) : d(d_) {
+            ok = !d->closing.load(std::memory_order_acquire);
+            if (ok) d->callbacks.fetch_add(1, std::memory_order_relaxed);
+        }
+        ~CallbackUse() {
+            if (ok) d->callbacks.fetch_sub(1, std::memory_order_relaxed);
+        }
+        CallbackUse(const CallbackUse&) = delete;
+        CallbackUse& operator=(const CallbackUse&) = delete;
+    };
 
     // Vídeo por software (FFmpeg): imita al codec asíncrono. Los índices de entrada y de salida son huecos propios.
     static constexpr int kSwIn = 4, kSwOut = 8;
@@ -488,6 +525,8 @@ size_t pack_nv12(const FrameLayout& l, const uint8_t* src, size_t src_size, uint
 
 void on_input(AMediaCodec*, void* user, int32_t index) {
     auto* d = static_cast<Impl*>(user);
+    Impl::CallbackUse guard(d);
+    if (!guard.ok) return;  // the decoder is being destroyed: its queues are gone
     {
         std::lock_guard lock(d->m);
         if (d->input_callbacks++ == 0) printf("[movie] decoder #%d: primera entrada libre (índice %d)\n", d->id, index);
@@ -500,6 +539,8 @@ void on_input(AMediaCodec*, void* user, int32_t index) {
 
 void on_output(AMediaCodec*, void* user, int32_t index, AMediaCodecBufferInfo* info) {
     auto* d = static_cast<Impl*>(user);
+    Impl::CallbackUse guard(d);
+    if (!guard.ok) return;
     {
         std::lock_guard lock(d->m);
         if (d->video && d->layout.width == 0 && d->codec) {  // PARCHE: sin on_format (Snapdragon 7+ Gen 2)
@@ -533,6 +574,8 @@ void on_output(AMediaCodec*, void* user, int32_t index, AMediaCodecBufferInfo* i
 
 void on_format(AMediaCodec*, void* user, AMediaFormat* format) {
     auto* d = static_cast<Impl*>(user);
+    Impl::CallbackUse guard(d);
+    if (!guard.ok) return;
     if (d->video && format) {
         FrameLayout l = layout_of(format);
         printf("[movie] salida %dx%d, stride %d, corte %d, color %d, recorte (%d,%d)-(%d,%d)\n", l.width, l.height,
@@ -545,6 +588,8 @@ void on_format(AMediaCodec*, void* user, AMediaFormat* format) {
 
 void on_error(AMediaCodec*, void* user, media_status_t error, int32_t, const char* detail) {
     auto* d = static_cast<Impl*>(user);
+    Impl::CallbackUse guard(d);
+    if (!guard.ok) return;
     printf("[movie] decoder #%d: error de MediaCodec %d: %s\n", d->id, error, detail ? detail : "");
     d->error = error;
     d->signal(d->events.error);
@@ -569,26 +614,51 @@ Decoder::Decoder(DecoderType, DecoderOutputFormat, DecoderMode, int) : impl_(new
 }
 
 Decoder::~Decoder() {
+    // First say "closing", then wait for the game thread and the codec callbacks to leave: deleting Impl under
+    // them was the 2026-12-05 crash (SIGSEGV at 0x0 in 'AudioVideoInput', 33.5 s, decoder #2 destroyed after
+    // 2 frames when the logo was skipped). The wait is bounded (1 s): a stuck caller is logged and the
+    // teardown goes on, rather than hanging the game thread forever.
+    impl_->closing.store(true, std::memory_order_release);
+    for (int i = 0; i < 1000 && (impl_->in_use.load(std::memory_order_relaxed) > 0 ||
+                                 impl_->callbacks.load(std::memory_order_relaxed) > 0);
+         ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (impl_->in_use.load(std::memory_order_relaxed) > 0 || impl_->callbacks.load(std::memory_order_relaxed) > 0)
+        printf("[movie] decoder #%d: destruido com chamadas em curso (em uso %d, callbacks %d)\n", impl_->id,
+               impl_->in_use.load(std::memory_order_relaxed), impl_->callbacks.load(std::memory_order_relaxed));
+    impl_->clear_queues();
     {
         std::lock_guard live(g_live_m);
         g_live.erase(std::remove(g_live.begin(), g_live.end(), impl_), g_live.end());
         printf("[movie] decoder #%d destruido: %d frames, %d entradas, %d entradas libres, fin %d, parado %d\n", impl_->id,
                impl_->decoded, impl_->sent, impl_->input_callbacks, impl_->eos_out, impl_->stopped);
     }
-    if (impl_->sw) movie_ff::sw_close(impl_->sw);
+    if (impl_->sw) {
+        // Stop for the software path too (before, only the hardware codec was stopped): flush what is in
+        // flight, then close. sw_decode runs synchronously under impl_->m in SendInputBufferForDecode, so
+        // after the wait above no thread is inside it.
+        movie_ff::sw_flush(impl_->sw);
+        movie_ff::sw_close(impl_->sw);
+        impl_->sw = nullptr;
+    }
     if (impl_->codec) {
         if (!impl_->stopped) AMediaCodec_stop(impl_->codec);
         AMediaCodec_delete(impl_->codec);
+        impl_->codec = nullptr;
     }
     delete impl_;
 }
 
 Status Decoder::RegisterClientEvents(DecoderEvents* events) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     impl_->events = *events;
     return kOk;
 }
 
 Status Decoder::Configure(MediaData* format) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     const char* mime = nullptr;
     if (!format->FindString("mime", &mime)) return kError;
     std::string type = mime;
@@ -676,6 +746,8 @@ Status Decoder::Configure(MediaData* format) {
 }
 
 Status Decoder::GetOutputFormat(MediaData* out) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     static int calls = 0;
     trace("GetOutputFormat", ++calls);
     if (impl_->sw) {
@@ -703,6 +775,8 @@ Status Decoder::GetOutputFormat(MediaData* out) {
 }
 
 Status Decoder::Start() {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->sw) {
         std::lock_guard lock(impl_->m);
         impl_->sw_give_inputs();
@@ -714,6 +788,8 @@ Status Decoder::Start() {
 }
 
 Status Decoder::Stop() {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     printf("[movie] decoder #%d: Stop (frames %d)\n", impl_->id, impl_->decoded);
     if (impl_->codec && !impl_->stopped) AMediaCodec_stop(impl_->codec);
     impl_->stopped = impl_->codec != nullptr;  // (a stopped codec needs Configure again, which clears it)
@@ -725,6 +801,8 @@ Status Decoder::Reset() { return Stop(); }
 
 // En modo asíncrono, tras flush hay que volver a llamar a start.
 Status Decoder::Flush() {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->sw) {
         movie_ff::sw_flush(impl_->sw);
         impl_->clear_queues();
@@ -740,6 +818,8 @@ Status Decoder::Flush() {
 }
 
 Status Decoder::AcquireInputBufferIndex(int* index, int* remaining) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     std::lock_guard lock(impl_->m);
     static int calls = 0, empty = 0;
     trace(impl_->inputs.empty() ? "AcquireInput vacío" : "AcquireInput", impl_->inputs.empty() ? ++empty : ++calls);
@@ -757,6 +837,8 @@ Status Decoder::AcquireInputBufferIndex(int* index, int* remaining) {
 }
 
 Status Decoder::GetInputBuffer(int index, Buffer* out) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->sw) {
         if (index < 0 || index >= Impl::kSwIn) return kError;
         std::lock_guard lock(impl_->m);
@@ -778,6 +860,8 @@ Status Decoder::GetInputBuffer(int index, Buffer* out) {
 }
 
 Status Decoder::SendInputBufferForDecode(int index, int offset, int size, long time_us, unsigned flags) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->sw) {
         if (index < 0 || index >= Impl::kSwIn) return kError;
         std::lock_guard lock(impl_->m);
@@ -811,6 +895,8 @@ Status Decoder::SendInputBufferForDecode(int index, int offset, int size, long t
 }
 
 Status Decoder::AcquireOutputBufferIndex(int* index, long* time_us, unsigned* flags, int* remaining) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     std::lock_guard lock(impl_->m);
     static int calls = 0, empty = 0;
     trace(impl_->outputs.empty() ? "AcquireOutput vacío" : "AcquireOutput", impl_->outputs.empty() ? ++empty : ++calls);
@@ -836,6 +922,8 @@ Status Decoder::AcquireOutputBufferIndex(int* index, long* time_us, unsigned* fl
 // con los offsets nv12-* del formato de salida: se le copia tal cual. MH Rise reserva justo el NV12 compacto
 // del vídeo (menos que el frame con relleno) y lo lee sin preguntar: se recoloca.
 Status Decoder::GetOutputBuffer(int index, Buffer* out) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->sw) {
         std::lock_guard lock(impl_->m);
         if (index < 0 || index >= Impl::kSwOut || !impl_->sw_busy[index]) return kError;
@@ -886,6 +974,8 @@ Status Decoder::GetOutputBuffer(int index, Buffer* out) {
 // del decoder, redondeado a 4 KB como lo entrega el de Qualcomm (1600x904 -> 2170880). En audio no hay
 // dimensiones: manda el tamaño de los buffers de PCM que ya ha dado el decoder.
 Status Decoder::GetOutputBufferSize(int* size, int* count) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->sw) {
         std::lock_guard lock(impl_->m);
         size_t bytes = size_t(impl_->sw_w) * impl_->sw_h * 3 / 2;
@@ -917,6 +1007,8 @@ Status Decoder::GetOutputBufferSize(int* size, int* count) {
 }
 
 Status Decoder::ReleaseOutputBufferIndex(int index) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     static int calls = 0;
     trace("ReleaseOutput", ++calls);
     if (impl_->sw) {
@@ -936,6 +1028,8 @@ Status Decoder::ReleaseOutputBufferIndex(int index) {
 }
 
 Status Decoder::GetLastError() {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     const Status r = impl_->error == AMEDIA_OK ? kOk : from_media(impl_->error);
     static std::atomic<int> logged{0};
     if (r != kOk && logged++ < 20) printf("[movie] decoder #%d GetLastError -> %#x\n", impl_->id, static_cast<unsigned>(r));
@@ -1076,6 +1170,10 @@ static void dump_boxes(const uint8_t* d, size_t n) {
 
 struct Extractor::Impl {
     int id = 0, calls = 0;  // diagnosis: every extractor's first calls and every error after (see note_call)
+    // Like Decoder: the destructor must not close the source under a read in progress (the video thread reads
+    // through it while another thread may destroy the extractor when a video is skipped). closing is set in the
+    // destructor; new SetDataSource calls refuse to open once it is set.
+    std::atomic<bool> closing{false};
     AMediaExtractor* ex = nullptr;
     AMediaDataSource* data_source = nullptr;
     Source* source = nullptr;
@@ -1155,12 +1253,14 @@ static Status note_call(Extractor::Impl* x, const char* what, Status r) {
 }
 
 Extractor::~Extractor() {
+    impl_->closing.store(true, std::memory_order_release);
     printf("[movie] extractor #%d destruido (%d llamadas)\n", impl_->id, impl_->calls);
     impl_->reset();
     delete impl_;
 }
 
 Status Extractor::SetDataSource(const char* path) {
+    if (impl_->closing.load(std::memory_order_acquire)) return kError;
     impl_->reset();
     impl_->ex = AMediaExtractor_new();
     // The game's own path ("app:/...", RE6) means nothing to Android: the file on the phone instead.
@@ -1184,6 +1284,7 @@ Status Extractor::SetDataSource(const char* path) {
 }
 
 Status Extractor::SetDataSource(const void* data, int size) {
+    if (impl_->closing.load(std::memory_order_acquire)) return kError;
     if (!data || size <= 0) return kError;
     auto* s = new Source;
     s->memory = static_cast<const uint8_t*>(data);
@@ -1193,6 +1294,7 @@ Status Extractor::SetDataSource(const void* data, int size) {
 }
 
 Status Extractor::SetDataSource(ClientStreamReader* reader, const char* path) {
+    if (impl_->closing.load(std::memory_order_acquire)) return kError;
     if (!reader) return kError;
     impl_->reset();  // el handle anterior se cierra antes de abrir el nuevo
     void* handle = nullptr;

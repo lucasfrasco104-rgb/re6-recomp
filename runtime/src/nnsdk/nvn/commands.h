@@ -317,6 +317,14 @@ void next_frame();
 // frame presentado (la suma de sus envíos).
 bool game_gpu_frame(uint64_t& serial, int64_t& ns);
 uint64_t last_frame_run_ns();
+// The dynamic resolution governor (window.cpp, dynres_re6): the level the game is running at, 0 when the governor
+// is off, 100 full, 75 or 50 stepped down. The HUD shows it; the executor reads it for the adaptive quality
+// (shadows off at 50, smaller vertex-cache generations at 75/50). Only window.cpp writes it.
+int dynres_level();
+void set_dynres_level(int level);
+// Warm-up again after a load (window.cpp: the game just went from loading to playing): the pipelines recorded
+// since the start-up warm-up, built in the background one at a time so the game doesn't feel it. executor.cpp.
+void request_warmup();
 // The GPU's time on the executor's command buffers since the app began, ns (the frame counter's GPU load where the
 // phone's own figure can't be read)
 uint64_t gpu_work_ns();
