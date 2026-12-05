@@ -8,8 +8,6 @@
 // Las funciones se buscan en libandroid.so al arrancar (la app empieza en Android 9: sin ellas, nada). La sesión se crea
 // en un hilo aparte (son llamadas al sistema por binder; el frame solo informa, y eso el sistema lo agrupa).
 // <datos>/no_adpf (en vivo): no se informa (el sistema vuelve solo a lo suyo).
-// <datos>/adpf_boost (en vivo, apagado por defecto): el objetivo es la mitad del periodo del frame, así que un frame que
-// usó todo el periodo cuenta como tardío y el sistema sube más los relojes de la CPU (más calor y más batería).
 #include <dlfcn.h>
 #include <pthread.h>
 #include <sys/types.h>
@@ -104,10 +102,7 @@ void perf_hint_frame(int64_t period_ns) {
         given_up = true;
         return;
     }
-    // EXPERIMENT (<data>/adpf_boost, live; off by default): half the frame's period as the target, so the system sees a
-    // frame that used all of it as late and raises the CPU clocks. Never under 8 ms.
-    const int64_t wanted = NVN_FLAG("adpf_boost") ? period_ns / 2 : period_ns;
-    const int64_t target = std::max<int64_t>(wanted, 8'000'000);
+    const int64_t target = std::max<int64_t>(period_ns, 8'000'000);
     std::vector<pid_t> tids = critical_threads();
     std::sort(tids.begin(), tids.end());
     APerformanceHintSession* s = g_session.load();
