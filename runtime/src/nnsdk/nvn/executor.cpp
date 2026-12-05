@@ -1502,6 +1502,8 @@ private:
     uint64_t occlusion_cache_frame_ = 0;
     bool occlusion_hidden(const cmd::Draw& d);
     const OcclusionAabb* occlusion_aabb(const cmd::Draw& d);
+    void overdraw_note(const cmd::Draw& d);
+    void overdraw_subdraw(const cmd::Draw& d, const uint8_t* args, bool indexed);
 public:
     void end_scene_view() {
         scene_ok_ = scene_read_ = false;
@@ -1578,6 +1580,16 @@ private:
     double prepass_sample_ms_ = 0, prepass_sample_worst_ms_ = 0;
     uint64_t prepass_sample_draws_ = 0, prepass_sample_frames_ = 0;
     bool prof_auto_ = false;  // the profile frame in flight was auto-sampled (M3), not file-triggered
+    // A6 (2026-12-05): overdraw estimate, always on (diagnostic only). For each draw of the main
+    // color pass, the screen-space bounding box of its mesh (see overdraw_note) is summed in
+    // screenfuls of the drawable region; the line in profile_frame() divides by the frames. No GPU
+    // counter is used: the stock Mali driver is not expected to offer pipelineStatisticsQuery
+    // (vk.cpp logs the feature now, so the next log proves it), and query pools around every
+    // render pass would be invasive for a diagnostic.
+    double overdraw_area_ = 0;      // sum of clipped mesh boxes, in screenfuls of the drawable region
+    uint64_t overdraw_draws_ = 0;   // draws measured (box projected)
+    uint64_t overdraw_missed_ = 0;  // main-pass draws that could not be measured (no AABB)
+    uint64_t overdraw_main_ = 0;    // main-pass draws seen (measured + missed)
     // DEPURACIÓN (<datos>/breadcrumbs al arrancar): migas de pan para un cuelgue de la GPU. Antes y después de cada render
     // pass y de cada dispatch la GPU escribe su número en memoria de la CPU (con barreras: todo va en serie); cuando
     // la GPU se pierde, el log dice qué empezó y no acabó, con las huellas de sus shaders, y vuelca su código.
@@ -6491,6 +6503,97 @@ bool Executor::occlusion_hidden(const cmd::Draw& d) {
     return covered >= 2;  // una mesh que cubre menos de 2 celdas es pequeña: cuesta poco dibujarla
 }
 
+// A6 (2026-12-05): estimación de overdraw en la CPU, diagnóstico: no cambia nada dibujado.
+// Cuánto se dibuja encima de cada píxel del pase principal, estimado por draw como la caja de la
+// pantalla de su mesh (la misma AABB de la oclusión, proyectada con la view-projection de la
+// escena, recortada al viewport y al scissor). Es una COTA SUPERIOR: la caja es mayor que los
+// píxeles reales del mesh, y el HSR del Mali mata gratis los fragmentos ocultos antes de
+// sombrearlos, así que el coste real de fragmentos es menor; lo que sí cuesta siempre es la
+// llamada, los vértices y el tiling. Si el número sale ~1-2x, el overdraw no es el problema; si
+// sale 4x o más, hay geometría de sobra para recortar (M1) o un pre-pase de profundidad.
+// Sin contador de la GPU: el driver stock de Mali no se espera que ofrezca pipelineStatisticsQuery
+// (vk.cpp lo registra ahora en la línea "features:"); y un query pool alrededor de cada render pass
+// sería invasivo para un diagnóstico. Coste: un hash de caché por draw y 8 esquinas proyectadas;
+// la AABB se calcula una vez por mesh y se guarda (ver occlusion_aabb). Los draws que no se pueden
+// medir (multi-draw sin argumentos en la CPU, instancias, vértices en overlays, cajas degeneradas)
+// se cuentan como sin medir para que la línea diga la cobertura.
+void Executor::overdraw_note(const cmd::Draw& d) {
+    if (!scene_ok_ || !scene_depth_ || st_.rt.depth.get() != scene_depth_.get() || st_.rt.count < 1) return;
+    if (shadow_pass()) return;
+    if (d.draw_count) return;  // multi-draw: lo miden sus sub-draws en el bucle de explosión
+    overdraw_main_++;
+    if (d.indirect || d.instances > 1 || d.index_type < -1 || d.count <= 0) { overdraw_missed_++; return; }
+    const OcclusionAabb* box = occlusion_aabb(d);
+    if (!box) { overdraw_missed_++; return; }
+    // Las 8 esquinas a NDC con la view-projection de la escena (igual que occlusion_hidden). Una
+    // esquina en la cámara o detrás invalida la caja: ese mesh no se mide (no se inventa un área).
+    const float* m = scene_matrix_;
+    float min_x = 1.0f, max_x = -1.0f, min_y = 1.0f, max_y = -1.0f;
+    for (int c = 0; c < 8; c++) {
+        const float x = c & 1 ? box->max_x : box->min_x;
+        const float y = c & 2 ? box->max_y : box->min_y;
+        const float z = c & 4 ? box->max_z : box->min_z;
+        const float w = x * m[3] + y * m[7] + z * m[11] + m[15];
+        if (!(w > 10.0f) || !std::isfinite(w)) { overdraw_missed_++; return; }
+        const float nx = (x * m[0] + y * m[4] + z * m[8] + m[12]) / w;
+        const float ny = (x * m[1] + y * m[5] + z * m[9] + m[13]) / w;
+        if (!std::isfinite(nx) || !std::isfinite(ny)) { overdraw_missed_++; return; }
+        min_x = std::min(min_x, nx);
+        max_x = std::max(max_x, nx);
+        min_y = std::min(min_y, ny);
+        max_y = std::max(max_y, ny);
+    }
+    // Recorte al área dibujable: pantalla, viewport y scissor (en NDC, y hacia arriba como arriba).
+    const Texture* c0 = st_.rt.count > 0 ? st_.rt.colors[0].get() : nullptr;
+    if (!c0) { overdraw_missed_++; return; }
+    const float fw = static_cast<float>(c0->desc.width), fh = static_cast<float>(c0->desc.height);
+    if (!(fw > 0.0f) || !(fh > 0.0f)) { overdraw_missed_++; return; }
+    float rx0 = -1.0f, rx1 = 1.0f, ry0 = -1.0f, ry1 = 1.0f;
+    const VkViewport& vp = st_.viewport;
+    rx0 = std::max(rx0, -1.0f + 2.0f * vp.x / fw);
+    rx1 = std::min(rx1, -1.0f + 2.0f * (vp.x + vp.width) / fw);
+    ry0 = std::max(ry0, 1.0f - 2.0f * (vp.y + vp.height) / fh);
+    ry1 = std::min(ry1, 1.0f - 2.0f * vp.y / fh);
+    if (st_.scissor_set) {
+        const VkRect2D& sc = st_.scissor;
+        rx0 = std::max(rx0, -1.0f + 2.0f * static_cast<float>(sc.offset.x) / fw);
+        rx1 = std::min(rx1, -1.0f + 2.0f * (static_cast<float>(sc.offset.x) + static_cast<float>(sc.extent.width)) / fw);
+        ry0 = std::max(ry0, 1.0f - 2.0f * (static_cast<float>(sc.offset.y) + static_cast<float>(sc.extent.height)) / fh);
+        ry1 = std::min(ry1, 1.0f - 2.0f * static_cast<float>(sc.offset.y) / fh);
+    }
+    const float clip_w = std::min(max_x, rx1) - std::max(min_x, rx0);
+    const float clip_h = std::min(max_y, ry1) - std::max(min_y, ry0);
+    const float area_w = rx1 - rx0, area_h = ry1 - ry0;
+    overdraw_draws_++;
+    if (clip_w <= 0.0f || clip_h <= 0.0f || area_w <= 0.0f || area_h <= 0.0f) return;  // fuera de pantalla: medido, 0 área
+    overdraw_area_ += static_cast<double>(clip_w * clip_h) / static_cast<double>(area_w * area_h);
+}
+
+// Un sub-draw de un multi-draw explotado, con sus argumentos en la CPU: se mide como un draw
+// directo con esos argumentos (misma caja, misma proyección). Los argumentos son
+// VkDrawIndexedIndirectCommand {indexCount, instanceCount, firstIndex, baseVertex, firstInstance}
+// o VkDrawIndirectCommand {vertexCount, instanceCount, firstVertex, firstInstance}; los índices
+// se leen desde index_address (firstIndex es 0 en el vkCmdDrawIndexed: ver occlusion_aabb), así
+// que firstIndex se suma a la dirección. Sin argumentos en la CPU no hay nada que medir.
+void Executor::overdraw_subdraw(const cmd::Draw& d, const uint8_t* args, bool indexed) {
+    if (!args) return;
+    const auto* a = reinterpret_cast<const uint32_t*>(args);
+    cmd::Draw sub{};
+    sub.primitive = d.primitive;
+    sub.index_type = indexed ? d.index_type : -1;
+    sub.count = static_cast<int>(a[0]);
+    sub.first = indexed ? 0 : static_cast<int>(a[2]);
+    sub.index_address = indexed ? d.index_address + uint64_t{a[2]} * index_size(d.index_type) : 0;
+    sub.base_vertex = indexed ? static_cast<int>(a[3]) : 0;
+    sub.base_instance = 0;
+    sub.instances = static_cast<int>(a[1]);
+    sub.indirect = 0;
+    sub.draw_count = 0;
+    sub.max_draws = 0;
+    sub.stride = 0;
+    overdraw_note(sub);
+}
+
 // La caja del mesh en el espacio del mundo, en caché por mesh. Supone los vértices en el mundo (la geometría
 // estática del mapa está en el mundo; un objeto dinámico con matriz de modelo daría una caja en su espacio local
 // y podría recortarse mal). Tres defensas: (1) los vértices que calcula la GPU (skinning en compute, en overlays)
@@ -8913,6 +9016,7 @@ void Executor::draw(const cmd::Draw& in) {
         return;
     }
     draws_++;
+    overdraw_note(d);  // A6 (2026-12-05): estimación de overdraw, diagnóstico (ver overdraw_note)
     if (crumbs_on_ && crumb_id_) {
         Crumb& cr = crumbs_[crumb_id_ % kCrumbs];
         if (gpu_args && cr.gpu_draws.size() < 32)
@@ -9764,6 +9868,8 @@ void Executor::draw(const cmd::Draw& in) {
                     const uint32_t push[2] = {k, check_word};
                     vkCmdPushConstants(cmd_, l.pipeline, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof push, push);
                 }
+                // A6 (2026-12-05): medir el overdraw de este sub-draw si sus argumentos están en la CPU.
+                if (args_host) overdraw_subdraw(d, args_host + VkDeviceSize{k} * stride, indices);
                 if (indices) vkCmdDrawIndexedIndirect(cmd_, gpu_args, at, 1, 0);
                 else vkCmdDrawIndirect(cmd_, gpu_args, at, 1, 0);
             }
@@ -12744,6 +12850,23 @@ void Executor::profile_frame() {
             NVN_LOG("perfil prepass: %.1f passes/frame e %.0f draws/frame só de profundidade; GPU do pré-passe "
                     "sem amostra ainda; fast_depth: %s; GPU total %.1f ms/frame\n",
                     prepass_passes_ / frames, prepass_draws_ / frames, fast_depth_ ? "on" : "off", gpu_total_ms);
+    }
+    // A6 (2026-12-05): overdraw estimate, one line per period, same as the pre-pass line above:
+    // how many times the average pixel of the main pass is drawn, estimated on the CPU from the
+    // screen-space bounding box of each mesh (see overdraw_note). Always printed: the question is
+    // whether overdraw is worth attacking next, and a session that never enters gameplay still
+    // says so (0 draws measured). The number is an UPPER bound (boxes are bigger than the mesh's
+    // pixels, and Mali's HSR kills hidden fragments for free before shading); read it with the
+    // coverage: below ~50% the estimate only covers part of the frame.
+    {
+        const double frames = static_cast<double>(std::max<uint64_t>(frame_, 1));
+        const double coverage = overdraw_main_
+            ? 100.0 * static_cast<double>(overdraw_draws_) / static_cast<double>(overdraw_main_)
+            : 0.0;
+        NVN_LOG("perfil overdraw: %.2f veces por píxel de media en el pase principal; medido en %llu de %llu draws (%.0f%% cobertura), %llu sin medir\n",
+                overdraw_area_ / frames,
+                static_cast<unsigned long long>(overdraw_draws_), static_cast<unsigned long long>(overdraw_main_),
+                coverage, static_cast<unsigned long long>(overdraw_missed_));
     }
     // Sin <datos>/verbose_log, solo lo que hace falta (guardar la caché de pipelines): el perfil lee /proc, recorre la
     // memoria y escribe una docena de líneas en la SD cada 10 s.

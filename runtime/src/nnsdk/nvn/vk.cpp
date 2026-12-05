@@ -263,10 +263,13 @@ bool create(VkContext& c, bool system_driver) {
                 (f & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ? "coherent " : "",
                 (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? "cached" : "");
     }
-    NVN_LOG("features: ASTC %d, BC %d, ETC2 %d, geometry %d, tess %d, anisotropía %d, escrituras en vértice %d y fragmento %d\n",
+    // A6 (2026-12-05): también se registra si el driver ofrece estadísticas de pipeline
+    // (fragmentShaderInvocations, la forma de la GPU de medir el overdraw): el stock de Mali no se
+    // espera que lo ofrezca, y la estimación de overdraw se hace en la CPU (ver overdraw_note).
+    NVN_LOG("features: ASTC %d, BC %d, ETC2 %d, geometry %d, tess %d, anisotropía %d, escrituras en vértice %d y fragmento %d, estadísticas de pipeline %d\n",
             features.textureCompressionASTC_LDR, features.textureCompressionBC, features.textureCompressionETC2,
             features.geometryShader, features.tessellationShader, features.samplerAnisotropy,
-            features.vertexPipelineStoresAndAtomics, features.fragmentStoresAndAtomics);
+            features.vertexPipelineStoresAndAtomics, features.fragmentStoresAndAtomics, features.pipelineStatisticsQuery);
     // Qualcomm's own driver (not Turnip, which some builds name like it: by the driver's id when it tells us). Its
     // extended and vertex input dynamic state draw meshes wrong: RE6 on an Odin 2's Adreno 740 (driver 0x802a4000,
     // 2026-11-26) had stretched black triangles everywhere and glowing patches, gone with both off. So there they stay
