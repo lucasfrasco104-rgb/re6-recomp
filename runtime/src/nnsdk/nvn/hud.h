@@ -1,11 +1,14 @@
 #pragma once
-// Contador de FPS arriba a la izquierda: solo el número de frames en pantalla por segundo (con los generados de
-// LSFG), pequeño y en color (verde a su ritmo, amarillo corto, rojo mal). With any of the overlay's other lines on
-// (all are, unless no_hud_frametime, no_hud_cpu, no_hud_gpu, no_hud_ram, no_hud_shaders in mhr.ini;
-// live) it becomes a small box: the
-// FPS and, one line each, frame time and 1 % low, the game's CPU use, the GPU's (where the phone lets apps read it),
-// memory and pipelines being built. Lo dibuja la CPU en un buffer pequeño que se
-// copia tal cual sobre la imagen del swapchain, después del escalado del frame. fps_on (mhr.ini) lo muestra en vivo; sin él, oculto.
+// Contador de FPS arriba a la izquierda: un panel oscuro con borde y una franja de color (verde a su ritmo,
+// amarillo corto, rojo mal): el FPS grande con el tiempo de frame al lado, una línea por grupo (1% low + GPU,
+// CPU + RAM, calor + shaders), la resolución dinámica cuando el gobernador baja de nivel y un aviso si el log
+// detallado está encendido. Tocar el panel lo alterna: completo -> resumido (solo FPS y DR) -> escondido; el
+// modo completo/resumido queda en mhr.ini (hud_mode = 1 es resumido) y escondido es el fps_on de siempre, que
+// el panel lateral vuelve a encender. Con todas las líneas apagadas (no_hud_* en mhr.ini) queda solo el número.
+// Lo dibuja la CPU en un buffer pequeño que se copia tal cual sobre la imagen del swapchain, después del escalado
+// del frame. fps_on (mhr.ini) lo muestra en vivo; sin él, oculto. El panel es opaco a propósito: copiarlo no
+// mezcla con la imagen del juego, y leerla para mezclar costaba un 17% del hilo que presenta, así que el fondo
+// oscuro sólido es lo que se lee sobre cualquier escena, clara u oscura.
 // Panel de ajustes: un cajón de un tercio de la pantalla que sale del borde derecho, con una fila por ajuste (el
 // interruptor del contador de FPS, que queda guardado con ese mismo fichero, y el de la generación de frames: lsfg, en
 // vivo). Se abre con el gesto de "atrás" del sistema

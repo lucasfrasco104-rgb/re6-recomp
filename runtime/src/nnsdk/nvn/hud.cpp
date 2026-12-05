@@ -50,12 +50,15 @@ uint32_t find_memory(uint32_t bits, VkMemoryPropertyFlags props) {
     return UINT32_MAX;
 }
 
-constexpr uint32_t kW = 44, kH = 26;       // en píxeles del swapchain (1920x1080): solo el número, que no estorbe
-constexpr int32_t kX = 8, kY = 8;          // esquina superior izquierda
-// The overlay with its other lines: a box at most this big (scale-2 text, 12 x 20 pixels a character and a line;
-// the FPS line is scale 3, and the dynamic resolution line makes nine lines at most)
-constexpr uint32_t kStatsW = 360, kStatsH = 210;
-constexpr int kStatsPad = 8, kStatsLines = 9;
+constexpr uint32_t kW = 56, kH = 34;       // the FPS number alone, when every stats line is off (scale-4 digits)
+constexpr int32_t kX = 8, kY = 8;          // top-left corner, in window pixels
+// The stats panel: big enough for scale-4 FPS + scale-3 grouped lines (at most six lines: FPS,
+// 1% low + GPU, CPU + RAM, heat + shaders, dynamic resolution, debug warning).
+constexpr uint32_t kStatsW = 600, kStatsH = 280;
+constexpr int kStatsPad = 12, kStatsLines = 6;
+constexpr int kAccent = 6;  // the coloured strip on the panel's left edge (the FPS colour)
+// Full panel vs compact (FPS + DR only), kept in mhr.ini as hud_mode; hidden is fps_on as before.
+constexpr int kModeFull = 0, kModeCompact = 1;
 std::atomic<int> g_building{0};  // pipelines in the background threads (shader_queued / shader_done)
 // El panel de ajustes (ver hud.h): un cajón que sale del borde derecho, de un tercio del ancho de la pantalla y toda su
 // altura, con una fila por ajuste.
@@ -150,12 +153,17 @@ public:
         // choice also holds the next time the game opens. Off by default (RE6: the user's call, 2026-11-26; it was
         // no_fps, on unless that said 1).
         if (const bool file = !NVN_FLAG("fps_on"); !flag_seen_ || file != flag_) flag_seen_ = true, flag_ = hidden_ = file;
+        if (!mode_seen_) {  // full or compact panel, from mhr.ini (hud_mode = 1 is compact); read once
+            mode_seen_ = true;
+            mode_ = nnsdk::ini::number("hud_mode") >= 1.0f ? kModeCompact : kModeFull;
+        }
         const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
         gestures(extent, now);
         if (failed_) return;
         const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
         if (!bgra && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB) return;
+        hud_w_ = hud_h_ = 0;  // the box drawn this frame (0: nothing on screen to tap)
         const bool stats = !NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_gpu") || !NVN_FLAG("no_hud_ram") ||
                            !NVN_FLAG("no_hud_heat") || !NVN_FLAG("no_hud_shaders");
         if (!hidden_ && stats) {
@@ -296,6 +304,10 @@ private:
                     opened_by_ = t.serial;
                     touch_handled_ = t.serial;  // al levantar este mismo dedo no pasa nada más
                 } else if (ended) {
+                    // A tap on the overlay itself cycles it: full -> compact -> hidden. The tap
+                    // also reaches the game (the loader shares the touch, it can't be consumed),
+                    // but the overlay's corner has no game function and no touch button on it.
+                    if (std::abs(dx) < 32 && std::abs(dy) < 32 && on_overlay(t.x, t.y)) cycle_overlay();
                     touch_handled_ = t.serial;
                 }
             } else if (dx > w / 12 && std::abs(dy) * 2 < dx) {
@@ -327,6 +339,26 @@ private:
         panel_dirty_ = true;
         nnsdk::ini::set("fps_on", hidden ? "0" : "1");
         NVN_LOG("hud: contador de FPS %s desde el panel\n", hidden ? "apagado" : "encendido");
+    }
+    // Is a window pixel on the overlay box drawn last frame? The box sits at (kX, kY) in window
+    // pixels whatever the rotation is (overlay_copy turns it onto the swapchain), so the test
+    // needs no rotation mapping.
+    bool on_overlay(int x, int y) const {
+        return hud_w_ > 0 && x >= kX && y >= kY && x < kX + hud_w_ && y < kY + hud_h_;
+    }
+    // Full -> compact -> hidden (hidden writes fps_on = 0, so it holds at the next start; the side
+    // panel's FPS row turns it back on, keeping the compact/full choice). The compact/full choice
+    // itself is kept in mhr.ini as hud_mode.
+    void cycle_overlay() {
+        if (hidden_) return;  // nothing on screen to tap: use the side panel's FPS row
+        if (mode_ == kModeFull) {
+            mode_ = kModeCompact;
+            nnsdk::ini::set("hud_mode", "1");
+            NVN_LOG("hud: overlay resumido (toca nele para esconder)\n");
+        } else {
+            set_hidden(true);
+            NVN_LOG("hud: overlay escondido (abre o painel lateral para voltar)\n");
+        }
     }
     // "Cambiar carpeta": con el fichero <datos>/elegir_carpeta, la pantalla de inicio de la app (que normalmente arranca el
     // juego directamente) vuelve a salir la próxima vez que se abra, para elegir otra carpeta; ella misma borra el fichero.
@@ -596,89 +628,171 @@ private:
             low_fps_ = sorted[at] > 0 ? static_cast<float>(1000.0 / sorted[at]) : 0.0f;
         }
     }
-    // The box: the FPS (in its colour, bigger than the rest so it reads at a glance) and each line that's on.
-    // bw, bh: the part of the buffer drawn. Lines have their own scale (the FPS one is 3, the rest 2).
+    // The panel: FPS big on top with the frame time next to it, a divider, then one grouped line
+    // each — 1% low + GPU, CPU + RAM, heat + shaders — the dynamic-resolution level when active,
+    // and a debug warning. Labels dim, values bright, so it reads at a glance; a coloured strip
+    // on the left edge (the FPS colour) and a thin border make it a panel that reads over any
+    // scene, bright or dark. Compact mode keeps only the FPS line and the DR line.
+    // NOTE on translucency: the overlay is copied onto the swapchain image, it can't blend with
+    // the game picture (reading the picture back cost 17% of the presenting thread, and the code
+    // deliberately never does it), so the panel is solid dark instead of semi-transparent — it
+    // reads better than white text straight over the scene, bright or dark.
+    // bw, bh: the part of the buffer drawn.
     void draw_stats(Rgba* px, bool bgra, uint32_t* bw, uint32_t* bh) {
         if (last_real_ - text_at_ > 250000000 || !text_at_) {
             text_at_ = last_real_;
             shown_ = static_cast<int>(reals_.size() + generated_.size());
         }
-        struct Line {
-            char text[40];
+        struct Seg {
+            char text[32];
             Rgba color;
-            int scale = 2;
+            int scale = 3;
+        };
+        struct Line {
+            Seg segs[5];
+            int nsegs = 0;
+            int width() const {
+                int w = 0;
+                for (int k = 0; k < nsegs; k++) w += static_cast<int>(strlen(segs[k].text)) * 6 * segs[k].scale;
+                return w;
+            }
+            int height() const {
+                int h = 0;
+                for (int k = 0; k < nsegs; k++) h = std::max(h, 7 * segs[k].scale);
+                return h;
+            }
         };
         Line lines[kStatsLines];
         int n = 0;
+        auto next_line = [&]() -> Line* { return n < kStatsLines ? &lines[n++] : nullptr; };
+        auto add = [](Line& l, const char* text, Rgba color, int scale) {
+            if (l.nsegs >= 5) return;
+            snprintf(l.segs[l.nsegs].text, sizeof l.segs[l.nsegs].text, "%s", text);
+            l.segs[l.nsegs].color = color;
+            l.segs[l.nsegs].scale = scale;
+            l.nsegs++;
+        };
         const int target = generated_.empty() ? 30 : 60;
         const Rgba fps_color = shown_ >= target - 1 ? kGood : shown_ >= target * 5 / 6 ? kWarn : kBad;
-        if (generated_.empty()) snprintf(lines[n].text, sizeof lines[n].text, "%d FPS", std::min(shown_, 999));
-        else snprintf(lines[n].text, sizeof lines[n].text, "%d FPS  %d REAL", std::min(shown_, 999),
-                      static_cast<int>(reals_.size()));
-        lines[n].scale = 3;
-        lines[n++].color = fps_color;
+        const bool compact = mode_ == kModeCompact;
+        char tmp[32];
+        // Line 1: the FPS big, the frame time next to it (and the real count with frame generation).
+        if (Line* l = next_line()) {
+            snprintf(tmp, sizeof tmp, "%d", std::min(shown_, 999));
+            add(*l, tmp, fps_color, 4);
+            add(*l, " FPS", fps_color, 4);
+            if (!NVN_FLAG("no_hud_frametime")) {
+                snprintf(tmp, sizeof tmp, "  %.1f", frame_ms_);
+                add(*l, tmp, kText, 3);
+                add(*l, " MS", kDim, 3);
+            }
+            if (!generated_.empty()) {
+                snprintf(tmp, sizeof tmp, "  %d REAL", static_cast<int>(reals_.size()));
+                add(*l, tmp, kDim, 3);
+            }
+        }
+        if (!compact) {
+            // Line 2: the 1% low and the GPU load (each only if its own switch is on).
+            if (!NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_gpu")) {
+                if (Line* l = next_line()) {
+                    if (!NVN_FLAG("no_hud_frametime")) {
+                        add(*l, "1% LOW ", kDim, 3);
+                        snprintf(tmp, sizeof tmp, "%.0f", low_fps_);
+                        add(*l, tmp, kText, 3);
+                    }
+                    if (!NVN_FLAG("no_hud_gpu")) {
+                        add(*l, "  GPU ", kDim, 3);
+                        if (gpu_ >= 0) {
+                            snprintf(tmp, sizeof tmp, "%d%%", gpu_);
+                            add(*l, tmp, gpu_ >= 95 ? kWarn : kText, 3);
+                        } else {
+                            add(*l, "N/A", kDim, 3);
+                        }
+                    }
+                }
+            }
+            // Line 3: CPU use and memory (this process, then used/total of the phone).
+            if (!NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_ram")) {
+                if (Line* l = next_line()) {
+                    if (!NVN_FLAG("no_hud_cpu")) {
+                        add(*l, "CPU ", kDim, 3);
+                        if (cpu_ >= 0) {
+                            snprintf(tmp, sizeof tmp, "%d%%", cpu_);
+                            add(*l, tmp, cpu_ >= 85 ? kWarn : kText, 3);
+                        } else {
+                            add(*l, "--", kDim, 3);
+                        }
+                    }
+                    if (!NVN_FLAG("no_hud_ram")) {
+                        add(*l, "  RAM ", kDim, 3);
+                        snprintf(tmp, sizeof tmp, "%.1f GB  %.1f/%.1f", ram_app_, ram_used_, ram_total_);
+                        add(*l, tmp, ram_total_ > 0 && ram_used_ > ram_total_ * 0.9f ? kWarn : kText, 3);
+                    }
+                }
+            }
+            // Line 4: heat (Android's thermal headroom) and the pipelines being built.
+            if (!NVN_FLAG("no_hud_heat") || !NVN_FLAG("no_hud_shaders")) {
+                if (Line* l = next_line()) {
+                    if (!NVN_FLAG("no_hud_heat")) {
+                        const float h = nvn::thermal_headroom();
+                        add(*l, "HEAT ", kDim, 3);
+                        if (h >= 0.0f) {
+                            snprintf(tmp, sizeof tmp, "%d%%", static_cast<int>(h * 100.0f + 0.5f));
+                            add(*l, tmp, h >= 0.95f ? kBad : h >= 0.8f ? kWarn : kText, 3);
+                        } else {
+                            add(*l, "N/A", kDim, 3);
+                        }
+                    }
+                    if (!NVN_FLAG("no_hud_shaders")) {
+                        const int building = g_building.load(std::memory_order_relaxed);
+                        add(*l, "  SHADERS ", kDim, 3);
+                        snprintf(tmp, sizeof tmp, "%d", std::max(building, 0));
+                        add(*l, tmp, building > 0 ? kWarn : kDim, 3);
+                    }
+                }
+            }
+        }
         // The dynamic resolution governor (window.cpp, dynres_re6): which level the game is running at, so the
         // player sees the picture is stepped down on purpose — and that the shadows are off while at 0,50x.
         if (const int level = nvn::dynres_level(); level == 75 || level == 50) {
-            if (level == 50) snprintf(lines[n].text, sizeof lines[n].text, "DR 0,50x SEM SOMBRAS");
-            else snprintf(lines[n].text, sizeof lines[n].text, "DR 0,75x");
-            lines[n++].color = kWarn;
-        }
-        if (!NVN_FLAG("no_hud_frametime")) {
-            snprintf(lines[n].text, sizeof lines[n].text, "%.1f MS  1%% LOW %.0f", frame_ms_, low_fps_);
-            lines[n++].color = kText;
-        }
-        if (!NVN_FLAG("no_hud_cpu")) {
-            if (cpu_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "CPU %d%%", cpu_);
-            else snprintf(lines[n].text, sizeof lines[n].text, "CPU --");
-            lines[n++].color = cpu_ >= 85 ? kWarn : kText;
-        }
-        if (!NVN_FLAG("no_hud_gpu")) {
-            if (gpu_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "GPU %d%%", gpu_);
-            else snprintf(lines[n].text, sizeof lines[n].text, "GPU N/A");
-            lines[n++].color = gpu_ >= 95 ? kWarn : gpu_ < 0 ? kDim : kText;
-        }
-        if (!NVN_FLAG("no_hud_ram")) {
-            snprintf(lines[n].text, sizeof lines[n].text, "RAM %.1f GB  %.1f/%.1f", ram_app_, ram_used_, ram_total_);
-            lines[n++].color = ram_total_ > 0 && ram_used_ > ram_total_ * 0.9f ? kWarn : kText;
-        }
-        if (!NVN_FLAG("no_hud_heat")) {  // (Android's thermal headroom: 100 % is where it starts to throttle hard)
-            const float h = nvn::thermal_headroom();
-            if (h >= 0.0f) snprintf(lines[n].text, sizeof lines[n].text, "HEAT %d%%", static_cast<int>(h * 100.0f + 0.5f));
-            else snprintf(lines[n].text, sizeof lines[n].text, "HEAT N/A");
-            lines[n++].color = h >= 0.95f ? kBad : h >= 0.8f ? kWarn : h < 0.0f ? kDim : kText;
-        }
-        if (!NVN_FLAG("no_hud_shaders")) {
-            const int building = g_building.load(std::memory_order_relaxed);
-            snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", std::max(building, 0));
-            lines[n++].color = building > 0 ? kWarn : kDim;
+            if (Line* l = next_line()) {
+                if (level == 50) add(*l, "DR 0,50x SEM SOMBRAS", kWarn, 3);
+                else add(*l, "DR 0,75x", kWarn, 3);
+            }
         }
         // Debug → Detailed log or GPU breadcrumbs left on: the game runs at a third of its speed or less with either,
         // which looks like stutter and a low frame rate. Said here, so it isn't taken for the port being slow.
-        if (n < kStatsLines && (NVN_FLAG("verbose_log") || NVN_FLAG("breadcrumbs") || NVN_FLAG("breadcrumbs_compute") ||
-                                NVN_FLAG("breadcrumbs_light"))) {
-            snprintf(lines[n].text, sizeof lines[n].text, "DEBUG ON  SLOW");
-            lines[n++].color = kBad;
+        if (!compact && n < kStatsLines &&
+            (NVN_FLAG("verbose_log") || NVN_FLAG("breadcrumbs") || NVN_FLAG("breadcrumbs_compute") ||
+             NVN_FLAG("breadcrumbs_light"))) {
+            if (Line* l = next_line()) add(*l, "DEBUG ON  SLOW", kBad, 3);
         }
+        // The box, sized to what the lines need: content after the accent strip, a divider under the
+        // FPS line when there is more below it.
         size_t widest = 0;
-        int tall = 0;
-        for (int k = 0; k < n; k++) {
-            widest = std::max(widest, strlen(lines[k].text) * 6 * static_cast<size_t>(lines[k].scale));
-            tall += 7 * lines[k].scale + 6;  // (a line: its glyphs plus the gap to the next)
+        for (int k = 0; k < n; k++) widest = std::max(widest, static_cast<size_t>(lines[k].width()));
+        const int content_x = kStatsPad + kAccent;
+        const int w = std::min<int>(kStatsW, content_x + static_cast<int>(widest) - 4 + kStatsPad);
+        const bool divider = n > 1;
+        int h = kStatsPad + lines[0].height();
+        int divider_y = 0;
+        if (divider) {
+            h += 6;
+            divider_y = h;
+            h += 2 + 8;
         }
-        const int w = std::min<int>(kStatsW, static_cast<int>(widest) - 2 + 2 * kStatsPad);
-        const int h = std::min<int>(kStatsH, tall + 2 * kStatsPad - 6);
+        for (int k = 1; k < n; k++) {
+            h += lines[k].height();
+            if (k + 1 < n) h += 8;
+        }
+        h += kStatsPad;
+        const int hh = std::min<int>(kStatsH, h);
         const auto put = [&](int x, int y, Rgba c) {
-            if (x < 0 || y < 0 || x >= w || y >= h) return;
+            if (x < 0 || y < 0 || x >= w || y >= hh) return;
             px[y * static_cast<int>(kStatsW) + x] = bgra ? Rgba{c.b, c.g, c.r, c.a} : c;
         };
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++) put(x, y, kBack);
-        int y = kStatsPad;
-        for (int k = 0; k < n; k++) {
-            const int scale = lines[k].scale;
-            int x = kStatsPad;
-            for (const char* s = lines[k].text; *s; s++, x += 6 * scale) {
+        const auto text_at = [&](int x, int y, int scale, const char* s, Rgba c) {
+            for (; *s; s++, x += 6 * scale) {
                 const Glyph* g = nullptr;
                 for (const Glyph& f : kFont)
                     if (f.c == *s) g = &f;
@@ -687,12 +801,44 @@ private:
                     for (int b = 0; b < 5; b++)
                         if (g->rows[r] & (0x10 >> b))
                             for (int yy = 0; yy < scale; yy++)
-                                for (int xx = 0; xx < scale; xx++) put(x + b * scale + xx, y + r * scale + yy, lines[k].color);
+                                for (int xx = 0; xx < scale; xx++) put(x + b * scale + xx, y + r * scale + yy, c);
             }
-            y += 7 * scale + 6;
+        };
+        for (int y = 0; y < hh; y++)
+            for (int x = 0; x < w; x++) put(x, y, kBack);
+        for (int x = 0; x < w; x++) {  // the border: top, bottom, right (the left edge is the accent strip)
+            put(x, 0, kEdge);
+            put(x, 1, kEdge);
+            put(x, hh - 2, kEdge);
+            put(x, hh - 1, kEdge);
+        }
+        for (int y = 0; y < hh; y++) {
+            put(w - 2, y, kEdge);
+            put(w - 1, y, kEdge);
+            for (int x = 0; x < kAccent; x++) put(x, y, fps_color);
+        }
+        if (divider)
+            for (int x = content_x; x < w - kStatsPad; x++) {
+                put(x, divider_y, kLine);
+                put(x, divider_y + 1, kLine);
+            }
+        int y = kStatsPad;
+        for (int k = 0; k < n; k++) {
+            const Line& l = lines[k];
+            int x = content_x;
+            for (int s = 0; s < l.nsegs; s++) {
+                const Seg& seg = l.segs[s];
+                text_at(x, y + (l.height() - 7 * seg.scale), seg.scale, seg.text, seg.color);
+                x += static_cast<int>(strlen(seg.text)) * 6 * seg.scale;
+            }
+            y += l.height();
+            if (k == 0 && divider) y += 6 + 2 + 8;
+            else if (k + 1 < n) y += 8;
         }
         *bw = static_cast<uint32_t>(w);
-        *bh = static_cast<uint32_t>(h);
+        *bh = static_cast<uint32_t>(hh);
+        hud_w_ = w;
+        hud_h_ = hh;
     }
 
     void draw(Rgba* px, bool bgra) {
@@ -725,10 +871,17 @@ private:
         // Verde a su ritmo (30, o 60 con LSFG), amarillo si se queda corto, rojo si va mal.
         const int target = generated_.empty() ? 30 : 60;
         const Rgba color = shown_ >= target - 1 ? kGood : shown_ >= target * 5 / 6 ? kWarn : kBad;
+        // The same panel look as the stats box, small: border and the FPS colour on the left edge.
+        rect(0, 0, kW, 2, kEdge);
+        rect(0, kH - 2, kW, 2, kEdge);
+        rect(kW - 2, 0, 2, kH, kEdge);
+        rect(0, 0, 4, kH, color);
         char line[8];
         snprintf(line, sizeof line, "%d", std::min(shown_, 99));
-        const int width = static_cast<int>(strlen(line)) * 6 * 3 - 3;
-        text((static_cast<int>(kW) - width) / 2, 3, 3, line, color);
+        const int width = static_cast<int>(strlen(line)) * 6 * 4 - 4;
+        text((static_cast<int>(kW) - width) / 2 + 2, 3, 4, line, color);
+        hud_w_ = static_cast<int>(kW);
+        hud_h_ = static_cast<int>(kH);
     }
 
     std::shared_ptr<Buffer> panel_;
@@ -741,6 +894,9 @@ private:
     float frame_ms_ = 0.0f, low_fps_ = 0.0f;
     bool failed_ = false;
     bool hidden_ = true, flag_ = true, flag_seen_ = false;  // the counter off; what fps_on said last (inverted)
+    int mode_ = kModeFull;                                  // full panel or compact (mhr.ini: hud_mode)
+    bool mode_seen_ = false;
+    int hud_w_ = 0, hud_h_ = 0;  // the overlay box drawn last frame, in window pixels (0: nothing drawn)
     bool panel_open_ = false, touch_seen_ = false, gesture_seen_ = false;
     uint64_t gpu_work_seen_ = 0;   // gpu_work_ns at the last sample
     int64_t gpu_seen_at_ = 0;

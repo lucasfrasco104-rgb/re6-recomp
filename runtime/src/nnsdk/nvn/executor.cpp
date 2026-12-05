@@ -1135,6 +1135,7 @@ public:
     void dump_frame(Texture* presented);
     void finish_loading_capture(ResourceRef<Texture> presented, const VkRect2D& crop);
     void profile_frame();
+    void save_cache_now() { driver_cache_.save_now_sync(); }  // al salir (commands.h)
     void live_diagnosis();
 
 private:
@@ -3909,7 +3910,14 @@ void Executor::read_flags() {
     image_base_120_ = !NVN_FLAG("image_base_128");
     cache_sets_ = !NVN_FLAG("no_set_cache");
     dup_count_ = NVN_FLAG("dup_count");
-    skip_repeats_ = NVN_FLAG("skip_repeats");
+    // (2026-12-05, log das catacumbas: o governador em 0,50x quase não baixa a GPU — 36,7 ms a 1,00x e
+    // 38,4 ms a 0,50x — porque neste perfil as sombras já estavam desligadas e o custo que sobra é
+    // geometria/executor, não fragmento. O que corta esse custo é pular os draws repetidos: o RE6 desenha
+    // parte do segundo passo de geometria duas vezes sem mudar nada (782 de 4292 draws, 350 mil índices,
+    // numa cena dos Mercenários no Y700), e o mecanismo já existe e foi conferido contra o que o Vulkan
+    // receberia. Por isso, em 0,50x o skip_repeats liga sozinho — só nesse nível, e o <datos>/skip_repeats
+    // continua ligando à mão em qualquer nível. Quando o nível sobe, desliga sozinho.)
+    skip_repeats_ = NVN_FLAG("skip_repeats") || dynres_level() == 50;
     if ((dup_count_ || skip_repeats_) && !repeats_on_) {
         hash_texture_binds();
         repeat_seen_.clear();
@@ -5038,12 +5046,19 @@ void Executor::upload(Texture& t) {
             // e o primeiro nível de uma textura sem nada residente nunca é adiado (sem ele não haveria imagem
             // nenhuma). Isto fica antes das reservas de staging: um nível adiado não gasta staging. O hash
             // volta a 0 para o nível não ser dado como subido e voltar a tentar no próximo frame.
+            // (2026-12-05, log das catacumbas: o pior envio ainda deswizzlou 146,8 MB em 41 ms mesmo com o
+            // orçamento ligado — ao entrar numa área, dezenas de texturas novas não têm nada residente, e o
+            // primeiro nível de cada uma passava pela isenção, então o orçamento nunca travava. Por isso há
+            // um teto duro: passado 2x o orçamento num frame, até os primeiros níveis são adiados para o
+            // frame seguinte — a textura aparece um frame depois, em vez de travar o frame atual.)
             if (!L.linear && !gpu_rows && !t.bcn && NVN_FLAG("upload_budget")) {
                 if (deswizzle_frame_ != frame_) {
                     deswizzle_frame_ = frame_;
                     deswizzle_bytes_ = 0;
                 }
-                if (deswizzle_bytes_ >= kDeswizzleBudgetPerFrame && (t.gpu_levels > 0 || any_level_done)) {
+                const bool over_hard_cap = deswizzle_bytes_ >= 2 * kDeswizzleBudgetPerFrame;
+                if (deswizzle_bytes_ >= kDeswizzleBudgetPerFrame &&
+                    (over_hard_cap || t.gpu_levels > 0 || any_level_done)) {
                     t.level_full_hash[index] = 0;
                     deferred_any = true;
                     continue;
@@ -11906,7 +11921,11 @@ void Executor::watch_kgsl() {
 namespace {
 constexpr char kRecordsMagic[8] = {'N', 'V', 'P', 'I', 'P', 'E', 'S', '1'};
 constexpr size_t kRecordsHeader = 32;
-constexpr size_t kWarmMax = 4000;               // como mucho (lo de la aldea y la primera cacería está al principio)
+constexpr size_t kWarmMax = 6000;               // como muito (lo de la aldea y la primera cacería está al principio)
+                                                 // (2026-12-05, Mali-G57: o registro tinha 10265 pipelines e só 4000
+                                                 // foram pré-aquecidas em 6,7 s; no jogo, um envio traduziu 203 shaders
+                                                 // em 204 ms. 6000 custa ~3 s a mais de carga e deixa menos pipelines
+                                                 // frias para a gameplay — as que sobram o warm-up após a carga cobre.)
 constexpr long kWarmMinAvailableKb = 700 * 1024;  // con menos RAM libre en el sistema, se para
 std::string pipeline_records_path() {
     const char* data = getenv("NIER_DATA");
@@ -12341,10 +12360,13 @@ void Executor::warm_up(bool gentle) {
         driver_cache_.merge(cache, slow);
         vkDestroyPipelineCache(device, cache, nullptr);
     }
-    NVN_LOG("precalentado: %zu pipelines creadas de %zu apuntadas en %.1f s (%zu compiladas por el driver, %.0f ms), "
+    NVN_LOG("precalentado: %zu pipelines creadas de %zu apuntadas en %.1f s (%zu compiladas por el driver, %.0f ms; "
+            "cobertura de la caché %.0f%%), "
             "%zu sin su SPIR-V en la caché, %zu ya las tenía el ejecutor, %zu fallidas%s\n",
             created, records.size(),
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), slow, slow_ms, missing, taken,
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), slow, slow_ms,
+            created ? 100.0 * static_cast<double>(created - slow) / static_cast<double>(created) : 0.0,
+            missing, taken,
             failed, low_memory ? "; parado: poca RAM libre" : "");
 }
 
@@ -13317,6 +13339,8 @@ SubmitQueue g_submit_queue;
 void execute(const std::vector<const CommandList*>& lists) { g_submit_queue.submit(lists); }
 void queue_present(Window& w, int index) { g_submit_queue.present(w, index); }
 void release_command_list(CommandList* list) { g_submit_queue.release(list); }
+
+void save_pipeline_cache_now() { g_executor.save_cache_now(); }
 
 void next_frame() {
     g_drop_stats.run_ns.fetch_add(g_executor.frame_run_ns_, std::memory_order_relaxed);

@@ -303,6 +303,14 @@ float thermal_headroom();
 // Pistas de rendimiento de Android (perf_hint.cpp): una vez por frame del juego, desde el hilo que presenta.
 void perf_hint_frame(int64_t period_ns);
 void perf_hint_slept(int64_t ns);  // the pacing slept this long (not work: perf_hint_frame takes it off the frame)
+// VSync del display (vsync.cpp, AChoreographer): el último vsync y su periodo, en ns (reloj
+// monótono, el mismo que steady_clock); 0 donde no hay. Para acercar el ritmo de present() a la
+// rejilla del vsync.
+int64_t vsync_last_ns();
+int64_t vsync_period_ns();
+// Caché de pipelines del driver (driver_pipeline_cache.cpp): guardarla ahora, al salir, en vez de
+// esperar al próximo guardado periódico (executor.cpp). Sin nada nuevo no toca la SD.
+void save_pipeline_cache_now();
 // Shadow, model and texture detail settings inside the game (game_tweaks.cpp), once per present
 void game_tweaks();
 // Copia la textura de la ventana a la imagen del swapchain (la llama window.cpp al presentar).
