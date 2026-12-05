@@ -122,11 +122,12 @@ final class SettingsMenu {
         root.addView(top);
 
         folder = gameFolder(activity);
-        ini = new Ini(folder);
         gpu = GpuInfo.read(folder);
         // The optimization bundle on by default (2026-12-05): an old mhr.ini doesn't name the new
         // switches, and absent means off — so the player ran with them off. One-time migration (see
-        // Ini.applyMaliDefaults); re-read after it, the migration may have written the defaults.
+        // Ini.applyMaliDefaults); it runs BEFORE ini is created, because ini is final and can only
+        // be assigned once (a second assignment here broke the build: "variable ini might already
+        // have been assigned").
         Ini.applyMaliDefaults(folder, gpu.known && gpu.vendor == 0x13B5);
         ini = new Ini(folder);
         sections = new LinearLayout(activity);
