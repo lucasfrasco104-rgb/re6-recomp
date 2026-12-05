@@ -355,7 +355,10 @@ struct Decoder::Impl {
     // thread that destroys it are not the same one, and MediaCodec's callbacks come from a third thread. The
     // destructor used to delete Impl while one of them was still inside it. closing is set first; every public
     // call and every callback counts itself in in_use / callbacks and refuses to start once closing is set, and
-    // the destructor waits for the counters to drain before freeing anything.
+    // the destructor waits for the counters to drain before freeing anything. The count is incremented FIRST and
+    // closing checked after (2026-12-05, TOCTOU): check-then-increment let a caller that had read closing==false
+    // but hadn't incremented yet be missed by the destructor's drain wait, which saw zero counters and deleted
+    // Impl under it; if closing is set, the increment is undone and the call refuses.
     std::atomic<bool> closing{false};
     std::atomic<int> in_use{0};
     std::atomic<int> callbacks{0};
@@ -363,8 +366,9 @@ struct Decoder::Impl {
         Impl* d;
         bool ok;
         explicit Use(Impl* d_) : d(d_) {
+            d->in_use.fetch_add(1, std::memory_order_relaxed);
             ok = !d->closing.load(std::memory_order_acquire);
-            if (ok) d->in_use.fetch_add(1, std::memory_order_relaxed);
+            if (!ok) d->in_use.fetch_sub(1, std::memory_order_relaxed);
         }
         ~Use() {
             if (ok) d->in_use.fetch_sub(1, std::memory_order_relaxed);
@@ -376,8 +380,9 @@ struct Decoder::Impl {
         Impl* d;
         bool ok;
         explicit CallbackUse(Impl* d_) : d(d_) {
+            d->callbacks.fetch_add(1, std::memory_order_relaxed);
             ok = !d->closing.load(std::memory_order_acquire);
-            if (ok) d->callbacks.fetch_add(1, std::memory_order_relaxed);
+            if (!ok) d->callbacks.fetch_sub(1, std::memory_order_relaxed);
         }
         ~CallbackUse() {
             if (ok) d->callbacks.fetch_sub(1, std::memory_order_relaxed);
@@ -642,6 +647,11 @@ Decoder::~Decoder() {
         impl_->sw = nullptr;
     }
     if (impl_->codec) {
+        // Unregister the callbacks BEFORE stopping and deleting the codec (2026-12-05): the drain wait above
+        // only counts callbacks that already entered; one fired after it could still touch Impl while the
+        // codec is being torn down. A callback struct with all nulls unregisters them.
+        AMediaCodecOnAsyncNotifyCallback no_callbacks{};
+        AMediaCodec_setAsyncNotifyCallback(impl_->codec, no_callbacks, nullptr);
         if (!impl_->stopped) AMediaCodec_stop(impl_->codec);
         AMediaCodec_delete(impl_->codec);
         impl_->codec = nullptr;
@@ -1172,8 +1182,26 @@ struct Extractor::Impl {
     int id = 0, calls = 0;  // diagnosis: every extractor's first calls and every error after (see note_call)
     // Like Decoder: the destructor must not close the source under a read in progress (the video thread reads
     // through it while another thread may destroy the extractor when a video is skipped). closing is set in the
-    // destructor; new SetDataSource calls refuse to open once it is set.
+    // destructor; every public call counts itself in in_use (increment first, then check closing, so the
+    // destructor's drain wait never misses a caller that already entered) and refuses to start once closing is
+    // set; the destructor waits for the counter to drain before reset() deletes the extractor under a Read
+    // inside AMediaExtractor_readSampleData (2026-12-05, the crash that came back: the Extractor had no guard).
     std::atomic<bool> closing{false};
+    std::atomic<int> in_use{0};
+    struct Use {
+        Impl* d;
+        bool ok;
+        explicit Use(Impl* d_) : d(d_) {
+            d->in_use.fetch_add(1, std::memory_order_relaxed);
+            ok = !d->closing.load(std::memory_order_acquire);
+            if (!ok) d->in_use.fetch_sub(1, std::memory_order_relaxed);
+        }
+        ~Use() {
+            if (ok) d->in_use.fetch_sub(1, std::memory_order_relaxed);
+        }
+        Use(const Use&) = delete;
+        Use& operator=(const Use&) = delete;
+    };
     AMediaExtractor* ex = nullptr;
     AMediaDataSource* data_source = nullptr;
     Source* source = nullptr;
@@ -1254,13 +1282,22 @@ static Status note_call(Extractor::Impl* x, const char* what, Status r) {
 
 Extractor::~Extractor() {
     impl_->closing.store(true, std::memory_order_release);
+    // Same drain wait as Decoder::~Decoder (bounded, 1 s): a Read inside AMediaExtractor_readSampleData takes
+    // time (a binder call), and reset() below deletes the extractor under it. If the wait expires, the
+    // teardown goes on and the stuck call is logged, rather than hanging the game thread forever.
+    for (int i = 0; i < 1000 && impl_->in_use.load(std::memory_order_relaxed) > 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (impl_->in_use.load(std::memory_order_relaxed) > 0)
+        printf("[movie] extractor #%d: destruido com chamadas em curso (em uso %d)\n", impl_->id,
+               impl_->in_use.load(std::memory_order_relaxed));
     printf("[movie] extractor #%d destruido (%d llamadas)\n", impl_->id, impl_->calls);
     impl_->reset();
     delete impl_;
 }
 
 Status Extractor::SetDataSource(const char* path) {
-    if (impl_->closing.load(std::memory_order_acquire)) return kError;
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     impl_->reset();
     impl_->ex = AMediaExtractor_new();
     // The game's own path ("app:/...", RE6) means nothing to Android: the file on the phone instead.
@@ -1284,7 +1321,8 @@ Status Extractor::SetDataSource(const char* path) {
 }
 
 Status Extractor::SetDataSource(const void* data, int size) {
-    if (impl_->closing.load(std::memory_order_acquire)) return kError;
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (!data || size <= 0) return kError;
     auto* s = new Source;
     s->memory = static_cast<const uint8_t*>(data);
@@ -1294,7 +1332,8 @@ Status Extractor::SetDataSource(const void* data, int size) {
 }
 
 Status Extractor::SetDataSource(ClientStreamReader* reader, const char* path) {
-    if (impl_->closing.load(std::memory_order_acquire)) return kError;
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (!reader) return kError;
     impl_->reset();  // el handle anterior se cierra antes de abrir el nuevo
     void* handle = nullptr;
@@ -1339,6 +1378,8 @@ Status Extractor::SetDataSource(ClientStreamReader* reader, const char* path) {
 }
 
 Status Extractor::GetTrackCount(int* count) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->ff) {
         *count = movie_ff::track_count(impl_->ff);
         return kOk;
@@ -1349,6 +1390,8 @@ Status Extractor::GetTrackCount(int* count) {
 }
 
 Status Extractor::GetTrackConfiguration(int index, MediaData* out) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->ff) {
         AMediaFormat* f = movie_ff::track_format(impl_->ff, index);
         if (!f) return kError;
@@ -1373,6 +1416,8 @@ Status Extractor::SelectTrack_impl(int index) {
     return impl_->ex ? from_media(AMediaExtractor_selectTrack(impl_->ex, index)) : kError;
 }
 Status Extractor::SelectTrack(int index) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     Status r = SelectTrack_impl(index);
     static std::atomic<int> n{0};
     if (n++ < 20) printf("[movie] Extractor::SelectTrack #%d -> %#x\n", n.load(), static_cast<unsigned>(r));
@@ -1381,6 +1426,8 @@ Status Extractor::SelectTrack(int index) {
 
 
 Status Extractor::UnselectTrack(int index) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->ff) return movie_ff::select_track(impl_->ff, index, false) ? kOk : kError;
     return impl_->ex ? from_media(AMediaExtractor_unselectTrack(impl_->ex, index)) : kError;
 }
@@ -1397,7 +1444,11 @@ Status Extractor::SeekTo_impl(long time_us) {
                                                                         : AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC;
     return from_media(AMediaExtractor_seekTo(impl_->ex, time_us, mode));
 }
-Status Extractor::SeekTo(long time_us) { return note_call(impl_, "SeekTo", SeekTo_impl(time_us)); }
+Status Extractor::SeekTo(long time_us) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
+    return note_call(impl_, "SeekTo", SeekTo_impl(time_us));
+}
 
 
 // La pista de la próxima muestra; al acabarse todas, fin de stream (el juego lo manda entonces a los
@@ -1415,7 +1466,11 @@ Status Extractor::GetTrackIndexForAvailableData_impl(size_t* index) {
     *index = track;
     return kOk;
 }
-Status Extractor::GetTrackIndexForAvailableData(size_t* index) { return note_call(impl_, "GetTrackIndexForAvailableData", GetTrackIndexForAvailableData_impl(index)); }
+Status Extractor::GetTrackIndexForAvailableData(size_t* index) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
+    return note_call(impl_, "GetTrackIndexForAvailableData", GetTrackIndexForAvailableData_impl(index));
+}
 
 
 // La muestra actual al principio del buffer (NuMediaExtractor::readSampleData deja el rango en [0, tamaño]).
@@ -1444,7 +1499,11 @@ Status Extractor::Read_impl(Buffer* out) {
     out->SetRange(0, static_cast<int>(n));
     return kOk;
 }
-Status Extractor::Read(Buffer* out) { return note_call(impl_, "Read", Read_impl(out)); }
+Status Extractor::Read(Buffer* out) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
+    return note_call(impl_, "Read", Read_impl(out));
+}
 
 
 Status Extractor::Advance_impl() {
@@ -1452,7 +1511,11 @@ Status Extractor::Advance_impl() {
     if (!impl_->ex) return kError;
     return AMediaExtractor_advance(impl_->ex) ? kOk : kEndOfStream;
 }
-Status Extractor::Advance() { return note_call(impl_, "Advance", Advance_impl()); }
+Status Extractor::Advance() {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
+    return note_call(impl_, "Advance", Advance_impl());
+}
 
 
 Status Extractor::GetSampleTime_impl(long* time_us) {
@@ -1468,7 +1531,11 @@ Status Extractor::GetSampleTime_impl(long* time_us) {
     *time_us = t;
     return kOk;
 }
-Status Extractor::GetSampleTime(long* time_us) { return note_call(impl_, "GetSampleTime", GetSampleTime_impl(time_us)); }
+Status Extractor::GetSampleTime(long* time_us) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
+    return note_call(impl_, "GetSampleTime", GetSampleTime_impl(time_us));
+}
 
 
 Status Extractor::GetSampleMetaData_impl(MediaData* out) {
@@ -1491,6 +1558,8 @@ Status Extractor::GetSampleMetaData_impl(MediaData* out) {
     return kOk;
 }
 Status Extractor::GetSampleMetaData(MediaData* out) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     Status r = GetSampleMetaData_impl(out);
     static std::atomic<int> n{0};
     if (n++ < 20) printf("[movie] Extractor::GetSampleMetaData #%d -> %#x\n", n.load(), static_cast<unsigned>(r));
@@ -1518,6 +1587,8 @@ Status Extractor::GetBufferedRange_impl(long* start_us, long* end_us) {
     return kOk;
 }
 Status Extractor::GetBufferedRange(long* start_us, long* end_us) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     Status r = GetBufferedRange_impl(start_us, end_us);
     static std::atomic<int> n{0};
     if (n++ < 20) printf("[movie] Extractor::GetBufferedRange #%d -> %#x\n", n.load(), static_cast<unsigned>(r));
