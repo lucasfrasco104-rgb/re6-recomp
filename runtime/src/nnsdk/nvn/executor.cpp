@@ -11742,6 +11742,14 @@ PicturePath Executor::blit(Texture& t, const VkRect2D& crop, VkImage dst, VkForm
     } else {
         fsr_guard_off_ = false, fsr_guard_frames_ = 0;
     }
+    // B4 (2026-12-05): at DR 0.75x/0.50x the picture is washed and grainy, and the guard above
+    // would switch FSR off exactly there (the frame is over 28.5 ms of GPU in the catacombs),
+    // leaving the linear blit — and with a filter on, FSR never ran at all (compose_picture).
+    // The governor already traded fps for load; at these levels the ~2 ms (FP16, shaderFloat16
+    // is on in the log) of FSR is worth more in image quality than in fps, so the guard doesn't
+    // apply. At 1.00x it keeps working as before. <datos>/no_fsr still turns it off
+    // (fsr::record checks it), and <datos>/fsr_always still forces it on everywhere.
+    if (dynres_level() == 75 || dynres_level() == 50) fsr_ok = true;
     const VkExtent2D size{static_cast<uint32_t>(t.desc.width), static_cast<uint32_t>(t.desc.height)};
     const bool at_origin = crop.offset.x == 0 && crop.offset.y == 0;
     const VkImageView fsr_view = fsr_ok && at_origin ? view(t, {}, ViewUse::Sampled) : VK_NULL_HANDLE;

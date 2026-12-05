@@ -128,11 +128,23 @@ class Filter {
 public:
     void release_if_resized(VkExtent2D window) {
         const VkExtent2D out = work_extent(settings(), window);
-        if (!out_.image || (extent_.width == out.width && extent_.height == out.height)) return;
+        const bool resize_out = out_.image && (extent_.width != out.width || extent_.height != out.height);
+        // The chained image is keyed to the game's picture size, not the window; when the picture is
+        // resized its size may have changed too, and a stale chained image is freed here as well
+        // (record_chained flags it with chain_stale_ when its size no longer matches).
+        if (!resize_out && !chain_stale_) return;
         std::lock_guard lock(vk_queue_mutex());
         if (vkQueueWaitIdle(vk()->queue) != VK_SUCCESS) return;
-        release(out_);
-        extent_ = {};
+        if (resize_out) {
+            release(out_);
+            extent_ = {};
+        }
+        if (chain_stale_ || resize_out) {
+            release(chain_);
+            chain_extent_ = {};
+            chain_pending_ = false;
+            chain_stale_ = false;
+        }
     }
 
     bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D in, VkExtent2D viewport, VkImage dst, VkFormat format,
@@ -140,50 +152,26 @@ public:
         const Settings& s = settings();
         if (failed_ || !src || !s.any() || format != VK_FORMAT_R8G8B8A8_UNORM) return false;
         const VkExtent2D out = work_extent(s, window);
-        if (!setup() || !image(out)) return false;
-        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
-        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
-                             nullptr, 0, nullptr);
-        if (pending_layout_) {
-            pending_layout_ = false;
-            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-            b.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.image = out_.image;
-            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
-                                 0, nullptr, 1, &b);
-        }
-        const M cm = colour_matrix(s);
-        float pc[20] = {float(viewport.width) / float(in.width), float(viewport.height) / float(in.height), 0, 0,
-                        float(out.width), float(out.height), s.ps1 ? 1.0f : 0.0f, s.scanlines ? 1.0f : 0.0f};
-        // The VHS filter (it takes the PS1 look's place while both are on): its own shader, with a number that changes
-        // every frame where the PS1 switch goes (the noise and the lines' wobble)
-        const bool vhs = s.vhs && vhs_pipeline_;
-        if (vhs) pc[6] = static_cast<float>(++vhs_frame_ % 4096), pc[7] = 0.0f;
-        for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 4; c++) pc[8 + r * 4 + c] = cm.m[r][c];
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vhs ? vhs_pipeline_ : pipeline_);
-        VkDescriptorImageInfo source{sampler_, src, VK_IMAGE_LAYOUT_GENERAL}, store{VK_NULL_HANDLE, out_.view, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-        w[0].dstBinding = 0;
-        w[0].descriptorCount = 1;
-        w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w[0].pImageInfo = &source;
-        w[1].dstBinding = 1;
-        w[1].descriptorCount = 1;
-        w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        w[1].pImageInfo = &store;
-        push_(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 2, w);
-        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
-        vkCmdDispatch(cmd, (out.width + 7) / 8, (out.height + 7) / 8, 1);
+        if (!run_into(cmd, src, in, viewport, out, out_, extent_, pending_layout_)) return false;
         if (out.width == window.width && out.height == window.height) put_picture(cmd, out_.image, out_.view, dst, format, {at, out});
         else put_picture_scaled(cmd, out_.image, out_.view, out, dst, format, {at, window});
         return true;
+    }
+
+    // B4 (2026-12-05): the filter at the source's own size, for the caller to upscale with FSR.
+    // The filter used to run at the window's size with its own linear upscale, which left FSR out
+    // exactly when the picture needed it (at DR 0.50x the filter is always on). VHS stays out: its
+    // look depends on working at 480 lines, and it keeps its path through record() above.
+    VkImageView record_chained(VkCommandBuffer cmd, VkImageView src, VkExtent2D in, VkExtent2D viewport) {
+        const Settings& s = settings();
+        if (failed_ || !src || !s.any() || s.vhs) return VK_NULL_HANDLE;
+        const VkExtent2D out = work_extent(s, in);  // no VHS: the source's own size
+        if (chain_.image && (chain_extent_.width != out.width || chain_extent_.height != out.height)) {
+            chain_stale_ = true;  // (release_if_resized frees it between pictures)
+            return VK_NULL_HANDLE;
+        }
+        if (!run_into(cmd, src, in, viewport, out, chain_, chain_extent_, chain_pending_)) return VK_NULL_HANDLE;
+        return chain_.view;
     }
 
 private:
@@ -257,9 +245,61 @@ private:
         NVN_LOG("filtros de imagen: listos\n");
         return true;
     }
-    bool image(VkExtent2D out) {
-        if (out_.image && extent_.width == out.width && extent_.height == out.height) return true;
-        if (out_.image) return false;  // (release_if_resized frees it between pictures)
+    // The filter compute itself, into `img` at `out`: the barrier that orders the game's frame
+    // before the read, the layout transition on first use, the colour matrix and the PS1/VHS
+    // dispatch. record() calls this for out_ (then puts it on the swapchain); record_chained()
+    // for chain_ (then the caller upscales it with FSR).
+    bool run_into(VkCommandBuffer cmd, VkImageView src, VkExtent2D in, VkExtent2D viewport, VkExtent2D out,
+                  Image& img, VkExtent2D& extent, bool& pending) {
+        const Settings& s = settings();
+        if (failed_ || !src || !s.any()) return false;
+        if (!setup() || !image(img, extent, pending, out)) return false;
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
+                             nullptr, 0, nullptr);
+        if (pending) {
+            pending = false;
+            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            b.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = img.image;
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
+                                 0, nullptr, 1, &b);
+        }
+        const M cm = colour_matrix(s);
+        float pc[20] = {float(viewport.width) / float(in.width), float(viewport.height) / float(in.height), 0, 0,
+                        float(out.width), float(out.height), s.ps1 ? 1.0f : 0.0f, s.scanlines ? 1.0f : 0.0f};
+        // The VHS filter (it takes the PS1 look's place while both are on): its own shader, with a number that changes
+        // every frame where the PS1 switch goes (the noise and the lines' wobble)
+        const bool vhs = s.vhs && vhs_pipeline_;
+        if (vhs) pc[6] = static_cast<float>(++vhs_frame_ % 4096), pc[7] = 0.0f;
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 4; c++) pc[8 + r * 4 + c] = cm.m[r][c];
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vhs ? vhs_pipeline_ : pipeline_);
+        VkDescriptorImageInfo source{sampler_, src, VK_IMAGE_LAYOUT_GENERAL}, store{VK_NULL_HANDLE, img.view, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+        w[0].dstBinding = 0;
+        w[0].descriptorCount = 1;
+        w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w[0].pImageInfo = &source;
+        w[1].dstBinding = 1;
+        w[1].descriptorCount = 1;
+        w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        w[1].pImageInfo = &store;
+        push_(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 2, w);
+        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+        vkCmdDispatch(cmd, (out.width + 7) / 8, (out.height + 7) / 8, 1);
+        return true;
+    }
+
+    bool image(Image& img, VkExtent2D& extent, bool& pending, VkExtent2D out) {
+        if (img.image && extent.width == out.width && extent.height == out.height) return true;
+        if (img.image) return false;  // (release_if_resized frees it between pictures)
         VkContext* c = vk();
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ii.imageType = VK_IMAGE_TYPE_2D;
@@ -270,28 +310,28 @@ private:
         ii.tiling = VK_IMAGE_TILING_OPTIMAL;
         ii.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (vkCreateImage(c->device, &ii, nullptr, &out_.image) != VK_SUCCESS) return fail("vkCreateImage");
+        if (vkCreateImage(c->device, &ii, nullptr, &img.image) != VK_SUCCESS) return fail("vkCreateImage");
         VkMemoryRequirements req;
-        vkGetImageMemoryRequirements(c->device, out_.image, &req);
+        vkGetImageMemoryRequirements(c->device, img.image, &req);
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = find_memory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(c->device, &ai, nullptr, &out_.memory) != VK_SUCCESS ||
-            vkBindImageMemory(c->device, out_.image, out_.memory, 0) != VK_SUCCESS) {
-            release(out_);
+        if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(c->device, &ai, nullptr, &img.memory) != VK_SUCCESS ||
+            vkBindImageMemory(c->device, img.image, img.memory, 0) != VK_SUCCESS) {
+            release(img);
             return fail("sin memoria para su imagen");
         }
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        vi.image = out_.image;
+        vi.image = img.image;
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vi.format = VK_FORMAT_R8G8B8A8_UNORM;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vkCreateImageView(c->device, &vi, nullptr, &out_.view) != VK_SUCCESS) {
-            release(out_);
+        if (vkCreateImageView(c->device, &vi, nullptr, &img.view) != VK_SUCCESS) {
+            release(img);
             return fail("vkCreateImageView");
         }
-        extent_ = out;
-        pending_layout_ = true;
+        extent = out;
+        pending = true;
         return true;
     }
 
@@ -305,6 +345,11 @@ private:
     uint32_t vhs_frame_ = 0;
     Image out_;
     VkExtent2D extent_{};
+    // B4: the filter's output at the source's own size, for FSR to upscale (record_chained).
+    // chain_stale_: the source changed size since chain_ was made; release_if_resized frees it.
+    Image chain_;
+    VkExtent2D chain_extent_{};
+    bool chain_pending_ = false, chain_stale_ = false;
 };
 
 Filter g_filter;
@@ -316,6 +361,10 @@ bool active() { return settings().any(); }
 bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D src_extent, VkExtent2D viewport, VkImage dst,
             VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset) {
     return g_filter.record(cmd, src, src_extent, viewport, dst, dst_format, dst_extent, dst_offset);
+}
+
+VkImageView record_chained(VkCommandBuffer cmd, VkImageView src, VkExtent2D src_extent, VkExtent2D viewport) {
+    return g_filter.record_chained(cmd, src, src_extent, viewport);
 }
 
 void release_if_resized(VkExtent2D output) { g_filter.release_if_resized(output); }
