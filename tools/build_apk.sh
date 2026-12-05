@@ -53,8 +53,14 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/lib/arm64-v8a" "$STAGE/classes"
 # Start screen (SetupActivity: find the user's game files, then start): javac + d8 into classes.dex.
 python3 "$ROOT/tools/mod_archive_dependency.py" "$STAGE"
+# Brazilian Portuguese: the Java sources are compiled from a copy that tools/portuguese.py patches (the sources in the
+# repository stay as they are); the dictionary goes into the assets (Pt.java reads it). If the script fails, no Portuguese.
+JAVA_DIR="$STAGE/java"
+mkdir -p "$JAVA_DIR" "$STAGE/assets"
+cp -R "$ROOT/android/java/." "$JAVA_DIR/"
+python3 "$ROOT/tools/portuguese.py" "$JAVA_DIR" "$STAGE/assets" "$ROOT/tools/pt_br.json" || echo "portuguese.py failed: building without Portuguese" >&2
 # (arrays, not $(find ...): the checkout's path may have spaces)
-JAVA_SRC=(); while IFS= read -r -d '' f; do JAVA_SRC+=("$f"); done < <(find "$ROOT/android/java" -name '*.java' -print0)
+JAVA_SRC=(); while IFS= read -r -d '' f; do JAVA_SRC+=("$f"); done < <(find "$JAVA_DIR" -name '*.java' -print0)
 javac -Xlint:-options --release 11 -encoding UTF-8 -classpath "$JAR:$STAGE/mod-archive.jar" -d "$STAGE/classes" "${JAVA_SRC[@]}"
 CLASSES=(); while IFS= read -r -d '' f; do CLASSES+=("$f"); done < <(find "$STAGE/classes" -name '*.class' -print0)
 "$BT/d8" --release --min-api 30 --lib "$JAR" --output "$STAGE" "$STAGE/mod-archive.jar" "${CLASSES[@]}"
