@@ -2,9 +2,11 @@
 
 #include "nnsdk/nvn/vk_defer.h"
 
+#include <cerrno>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -220,6 +222,19 @@ bool deferred(VkCommandBuffer cmd) { return cmd && cmd == Q.cmd.load(std::memory
 // ---- the replay thread ----
 void replay_loop() {
     pthread_setname_np(pthread_self(), "NvnRecord");
+    // La misma prioridad que NvnSubmit (nice -10, ver kSubmitNice en executor.cpp): este hilo graba el
+    // command buffer del envío, en el camino crítico de cada finish(), en los mismos núcleos grandes que
+    // NvnSubmit. Con nice 0 el planificador le daba ~1/9 del tiempo de NvnSubmit en el mismo núcleo (ver el
+    // comentario de kSubmitNice), y la espera al replay salía en 132 de 146 envíos lentos del log del build
+    // #34 (máx. 114 ms). Dormido (sin trabajo) no quita nada. <datos>/no_submit_priority: nice 0 como antes;
+    // se mira al arrancar, como los hilos del deswizzle. (2026-12-05, Mali-G57 2+6: NvnRecord era el único
+    // hilo del camino del envío sin la prioridad de NvnSubmit.)
+    if (const int nice = NVN_FLAG("no_submit_priority") ? 0 : -10) {
+        if (setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), nice) == 0)
+            NVN_LOG("prioridad de NvnRecord: nice %d\n", nice);
+        else
+            NVN_LOG("prioridad de NvnRecord: no se pudo poner nice %d (%s)\n", nice, strerror(errno));
+    }
     // On the fastest cores, beside NvnSubmit, when there are two or more of them (the two prime cores of a Snapdragon 8
     // Elite). With one fastest core (1 prime + 4 performance + 3 small: a Snapdragon 8 Gen 2), not on it: Android puts
     // NvnSubmit, the busier of the two, there, and with this thread tied to the same core they took turns on it (RE6's
