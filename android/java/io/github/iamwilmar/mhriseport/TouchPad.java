@@ -282,18 +282,6 @@ final class TouchPad extends View {
     // Controls.hideWithController) or by a long press on an empty spot (Controls.holdToHide). The settings button stays.
     private boolean controllerHidden, userHidden;
 
-    // The settings menu open over the game (GameActivity, via SettingsMenu.show()): the menu (gear)
-    // button itself hides too — it drew over the top of the panel. The menu's own X closes it, so
-    // the button is not needed while it is up.
-    private boolean menuOpen;
-
-    void setMenuOpen(boolean open) {
-        if (open == menuOpen) return;
-        menuOpen = open;
-        releaseAll();
-        invalidate();
-    }
-
     // Back from a controller (unplugged, or a touch on an empty spot): the controls show, whatever a long press did
     // before (a finger held on the screen while the controller was in use used to leave them hidden by hold, and after
     // unplugging only another long press brought them back)
@@ -324,8 +312,7 @@ final class TouchPad extends View {
     }
 
     private boolean active(Ctl c) {
-        if (c == Ctl.MENU) return editing || !menuOpen;  // (siempre: es la forma de volver a encender los demás —
-            // salvo con el menú de ajustes abierto, que el botón dibujaría sobre el panel; en edición sigue activo)
+        if (c == Ctl.MENU) return true;  // (siempre: es la forma de volver a encender los demás)
         if (!cfg.touchOn) return false;
         if (controlsHidden()) return false;
         if (c == Ctl.MOD && !modsAvailable) return false;

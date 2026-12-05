@@ -41,20 +41,15 @@ final class SettingsMenu {
     // The menu's colours: a theme (System > Menu colours), set by applyTheme before anything is drawn. The names are
     // roles: PANEL the window, ROW a row, EDGE the outlines, GOLD the accent (values, the selected tab), CREAM the text,
     // DIM the help, RED and GREEN two more accents; INK the text on an accent fill
-    // Slim dark glass (2026-12-05): the panel is 60% opaque and the rows 65%, so the game shows
-    // through clearly instead of a solid slab; the glass is tinted light blue (a navy-blue panel,
-    // a light-blue accent) in all 3 themes — Graphite keeps its grey bones with a steel-blue accent,
-    // Teal keeps its teal with a bluer cyan accent. The text keeps a stronger soft shadow (see text())
-    // so it still reads over a bright scene. Only PANEL and ROW carry alpha — the accents stay solid.
-    static int PANEL = 0x990E1C30, ROW = 0xA612233D, EDGE = 0xFF5B9BE6, GOLD = 0xFF7CC4FF, CREAM = 0xFFEAF2FC,
-            DIM = 0xFF9FB6CC, RED = 0xFF5DB0FF, GREEN = 0xFF3E9E8A;
+    static int PANEL = 0xF00A121C, ROW = 0xFF111D2B, EDGE = 0xFF2F6FB8, GOLD = 0xFF7CC4FF, CREAM = 0xFFEAF2FC,
+            DIM = 0xFF8FA2B8, RED = 0xFF5DB0FF, GREEN = 0xFF3E9E8A;
     static final int INK = 0xFF06101A;
     static final String THEME_KEY = "theme";
     // Dark glass, as the touch controls: Midnight blue (the default), Graphite, Teal
     private static final int[][] THEMES = {
-        {0x990E1C30, 0xA612233D, 0xFF5B9BE6, 0xFF7CC4FF, 0xFFEAF2FC, 0xFF9FB6CC, 0xFF5DB0FF, 0xFF3E9E8A},
-        {0x99141A22, 0xA61E242E, 0xFF5A7BA6, 0xFF9CC8FF, 0xFFEDEFF2, 0xFF9DB4C8, 0xFF8FA0B0, 0xFF5E9E7A},
-        {0x990A1E22, 0xA6102A30, 0xFF3A9AB0, 0xFF7CD8E8, 0xFFE6F6F4, 0xFF93B8C4, 0xFF3CC8C0, 0xFF5EA86E}};
+        {0xF00A121C, 0xFF111D2B, 0xFF2F6FB8, 0xFF7CC4FF, 0xFFEAF2FC, 0xFF8FA2B8, 0xFF5DB0FF, 0xFF3E9E8A},
+        {0xF0121416, 0xFF1C1F23, 0xFF4A5560, 0xFFB8C6D4, 0xFFEDEFF2, 0xFF98A0A8, 0xFF8FA0B0, 0xFF5E9E7A},
+        {0xF0081A1A, 0xFF0F2626, 0xFF2A8C8A, 0xFF6EE0D8, 0xFFE6F6F4, 0xFF8CB0AC, 0xFF3CC8C0, 0xFF5EA86E}};
 
     static int theme(android.content.Context context) {
         int t = context.getSharedPreferences(PREFS, 0).getInt(THEME_KEY, 0);
@@ -108,43 +103,23 @@ final class SettingsMenu {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout root = new LinearLayout(activity);
-        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(plate(PANEL, 2, 0));
 
-        // The side rail (2026-12-05: RE6-themed, ice blue, approved by Eai): a slim vertical strip
-        // of round icon buttons hugging the left edge — one per section. Tapping one slides that
-        // section's rows in from the left; the game stays visible on the right of the window. Dark
-        // metal (ROW over PANEL) with an ice-blue divider; the active icon glows blue.
-        sections = new LinearLayout(activity);
-        sections.setOrientation(LinearLayout.VERTICAL);
-        sections.setGravity(Gravity.CENTER_HORIZONTAL);
-        sections.setPadding(dp(6), dp(10), dp(6), dp(10));
-        sections.setBackground(plate(ROW, 1, 0));
-        root.addView(sections, new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.MATCH_PARENT));
-        View divider = new View(activity);
-        divider.setBackgroundColor(EDGE);
-        root.addView(divider, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // The content column: top bar, rows, foot — everything that used to fill the window
-        LinearLayout content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
-        root.addView(content, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-
-        // top bar: the title, where you are, and the X; under it a fine accent line
+        // top bar: the title, where you are, and the X; under it the tabs, then a fine accent line
         LinearLayout top = new LinearLayout(activity);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(12), dp(8), dp(8), dp(4));
-        TextView title = text(tr("Settings", "设置"), 20, CREAM, true);
-        title.setLetterSpacing(0.12f);  // (stencil feel, like a RE6 case-file header)
+        top.setPadding(dp(18), dp(10), dp(10), dp(4));
+        TextView title = text(tr("Settings", "设置"), 21, CREAM, true);
         sub = text("", 15, DIM, false);
         TextView close = text("✕", 20, CREAM, false);
-        close.setPadding(dp(10), dp(3), dp(10), dp(3));
+        close.setPadding(dp(14), dp(4), dp(14), dp(4));
         close.setBackground(plate(ROW, 1, 16));
         close.setOnClickListener(v -> dialog.dismiss());
         top.addView(title);
         top.addView(sub, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         top.addView(close);
-        content.addView(top);
+        root.addView(top);
 
         folder = gameFolder(activity);
         gpu = GpuInfo.read(folder);
@@ -155,25 +130,26 @@ final class SettingsMenu {
         // have been assigned").
         Ini.applyMaliDefaults(folder, gpu.known && gpu.vendor == 0x13B5);
         ini = new Ini(folder);
-        content.addView(rule(EDGE, 1));
+        sections = new LinearLayout(activity);
+        sections.setOrientation(LinearLayout.HORIZONTAL);
+        sections.setPadding(dp(10), 0, dp(10), 0);
+        android.widget.HorizontalScrollView tabs = new android.widget.HorizontalScrollView(activity);
+        tabs.setHorizontalScrollBarEnabled(false);
+        tabs.addView(sections);
+        root.addView(tabs);
+        root.addView(rule(EDGE, 1));
         list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(12), dp(4), dp(12), dp(10));
+        list.setPadding(dp(18), dp(6), dp(18), dp(12));
         scroll = new ScrollView(activity);
         scroll.addView(list);
-        content.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         // The strip at the foot: what to know about the settings
-        content.addView(rule(EDGE, 1));
+        root.addView(rule(EDGE, 1));
         TextView foot = text(tr("Changes are saved at once · some need a restart (they say so) · long-press an empty spot "
                 + "to hide or show the touch controls", "设置即时保存 · 部分需重启生效（说明里会注明）· 长按画面空白处可隐藏 / 显示触屏按键"), 12, DIM, false);
-        foot.setPadding(dp(12), dp(5), dp(12), dp(6));
-        content.addView(foot);
-        // Open on the Optimization page (2026-12-05: the approved mockup shows it, not the generic
-        // Graphics & Audio rows). The rail still switches sections as before, and the page's Back
-        // row returns to the section's rows.
-        section = 1;
-        page = this::buildOptimization;
-        pageTitle = tr("Optimization", "优化");
+        foot.setPadding(dp(16), dp(6), dp(16), dp(8));
+        root.addView(foot);
         build();
 
         dialog.setContentView(root);
@@ -181,28 +157,17 @@ final class SettingsMenu {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             DisplayMetrics m = activity.getResources().getDisplayMetrics();
-            // Narrow (2026-12-05: the approved mockup shows the panel at ~40% of the width, the game
-            // fully visible on the right — it was 88% and hid the game). At least 320 dp so the rows
-            // stay readable on small screens, at most 560 dp so it never eats the game on big ones:
-            // 1920 px wide -> 45% (864 px); 1280 px wide -> the 320 dp floor wins (640 px, 50%).
-            w.setLayout(Math.max(dp(320), Math.min(dp(560), (int) (m.widthPixels * 0.45f))), (int) (m.heightPixels * 0.90f));
+            w.setLayout(Math.min(dp(940), (int) (m.widthPixels * 0.94f)), (int) (m.heightPixels * 0.92f));
         }
     }
 
-    void show() {
-        // Hide the touch menu (gear) button while the settings are open (2026-12-05: it drew over
-        // the top of the panel); the dismiss listener brings it back on every close path (X, back,
-        // tap outside). Every path that shows this dialog goes through here.
-        activity.setTouchMenuButtonHidden(true);
-        dialog.setOnDismissListener(d -> activity.setTouchMenuButtonHidden(false));
-        dialog.show();
-    }
+    void show() { dialog.show(); }
 
     private void changed() { activity.refresh(); }
 
     // ---- sections -------------------------------------------------------------------------------------------------------
 
-    // The rail (the last, Credits & Licenses, quieter); a row with "›" opens a page one level down
+    // The tabs (the last, Credits & Licenses, quieter); a row with "›" opens a page one level down
     private String[] sectionNames() {
         return new String[] {tr("Controls", "操作"), tr("Graphics & Audio", "画面与声音"), tr("Gameplay", "游戏"),
                 tr("Multiplayer", "联机"), tr("Mods & Cheats", "模组与金手指"), tr("System", "系统"),
@@ -222,12 +187,6 @@ final class SettingsMenu {
         }, false);
     }
 
-    // The rail icons, one per section, in the same order as sectionNames(): gamepad, picture,
-    // target, people, biohazard (Mods, like the mockup), gear, info. The symbols render in the
-    // system font; FE0E forces text presentation for the ones that would otherwise go colour.
-    private static final String[] RAIL_ICONS = {"\uD83C\uDFAE", "\uD83D\uDDBC", "\uD83C\uDFAF",
-            "\uD83D\uDC65", "\u2623\uFE0E", "\u2699\uFE0E", "\u2139\uFE0E"};
-
     private void build() {
         String[] names = sectionNames();
         if (section < 0 || section >= names.length) section = 0;
@@ -236,40 +195,25 @@ final class SettingsMenu {
             final int k = i;
             boolean on = k == section;
             boolean credits = k == names.length - 1;
-            TextView b = text(RAIL_ICONS[k], 24, on ? GOLD : (credits ? DIM : CREAM), on);
-            b.setGravity(Gravity.CENTER);
-            b.setPadding(dp(6), dp(9), dp(6), dp(9));
-            if (on) {
-                b.setBackground(plate(EDGE, 1, 24));
-                b.setShadowLayer(dp(6), 0, 0, GOLD);  // (the active icon glows ice blue)
-            } else {
-                b.setBackgroundColor(Color.TRANSPARENT);
-            }
-            b.setOnClickListener(v -> {
+            LinearLayout tab = new LinearLayout(activity);
+            tab.setOrientation(LinearLayout.VERTICAL);
+            tab.setGravity(Gravity.CENTER_HORIZONTAL);
+            TextView b = text(names[k], credits ? 13 : 15, on ? GOLD : (credits ? DIM : CREAM), on);
+            b.setPadding(dp(14), dp(10), dp(14), dp(8));
+            tab.addView(b);
+            View bar = new View(activity);  // (the selected tab: an accent bar under it)
+            bar.setBackgroundColor(on ? GOLD : Color.TRANSPARENT);
+            tab.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
+            tab.setOnClickListener(v -> {
                 section = k;
                 page = null;
                 build();
                 scroll.scrollTo(0, 0);
-                slideIn();
             });
-            sections.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            sections.addView(tab, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
-        // Close at the foot of the rail, so the menu can be dismissed without reaching the top bar
-        TextView closeRail = text("✕", 18, DIM, false);
-        closeRail.setGravity(Gravity.CENTER);
-        closeRail.setPadding(dp(6), dp(10), dp(6), dp(6));
-        closeRail.setOnClickListener(v -> dialog.dismiss());
-        sections.addView(closeRail, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
         buildList();
-    }
-
-    // The content slides in from the left when a rail icon is tapped (the rail itself never moves)
-    private void slideIn() {
-        list.setAlpha(0f);
-        list.setTranslationX(-dp(24));
-        list.animate().alpha(1f).translationX(0f).setDuration(160).start();
     }
 
     private void buildList() {
@@ -456,14 +400,6 @@ final class SettingsMenu {
     // Brilho no modo torradeira: the picture filter's brightness, 0-100 (20 is the Torradeira value now:
     // 60 washed the picture out white at DR 0.50x, see picture_filter.cpp).
     private void buildOptimization() {
-        // The page header (2026-12-05: like the approved mockup): biohazard + OTIMIZAÇÃO big in ice
-        // blue, stencil-spaced. No new string: the title reuses this page's own name, upper-cased.
-        TextView optTitle = text("\u2623\uFE0E  " + tr("Optimization", "优化").toUpperCase(), 30, GOLD, true);
-        optTitle.setLetterSpacing(0.12f);
-        optTitle.setShadowLayer(dp(6), 0, 0, GOLD);
-        optTitle.setPadding(dp(4), dp(8), 0, dp(2));
-        list.addView(optTitle);
-        list.addView(rule(EDGE, 1));
         choice(tr("Profile", "配置文件"),
                 tr("Three bundles of settings for this phone. Equilibrado Mali is the one for a Mali-G57: 30 fps, "
                         + "dynamic resolution, GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload "
@@ -472,9 +408,8 @@ final class SettingsMenu {
                         + "unswizzle, 128 MB vertex cache, a per-frame texture upload budget and pipeline warm-up on "
                         + "(they are on by default; the Dynamic resolution switch below turns the governor off). "
                         + "Original is the settings that ran best before, also with that bundle on — what sets "
-                        + "Equilibrado Mali apart is the 30 fps lock and pipeline warm-up back on, and it keeps the "
-                        + "resolution you picked (360p only with the Torradeira preset).",
-                        "三组针对本设备的设置组合。Mali 均衡适合 Mali-G57：30 帧、动态分辨率、GPU 纹理解包、128 MB 顶点缓存、每帧纹理上传上限，并重新开启管线预热。极低是同样的低配预设，如今也开启动态分辨率、GPU 解包、128 MB 顶点缓存、每帧纹理上传上限和管线预热（这些默认开启；下面的动态分辨率开关可以关闭调节器）。原始是之前运行最好的设置，同样开启了这套优化——Mali 均衡的区别在于 30 帧锁定和重新开启管线预热，而且它会保持你选择的分辨率（仅在极低模式下为 360p）。"),
+                        + "Equilibrado Mali apart is the 360p low-end preset and the 30 fps lock.",
+                        "三组针对本设备的设置组合。Mali 均衡适合 Mali-G57：30 帧、动态分辨率、GPU 纹理解包、128 MB 顶点缓存、每帧纹理上传上限，并重新开启管线预热。极低是同样的低配预设，如今也开启动态分辨率、GPU 解包、128 MB 顶点缓存、每帧纹理上传上限和管线预热（这些默认开启；下面的动态分辨率开关可以关闭调节器）。原始是之前运行最好的设置，同样开启了这套优化——Mali 均衡的区别在于 360p 低配预设和 30 帧锁定。"),
                 new String[] {tr("Original", "原始"), tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）"),
                         tr("Torradeira (360p)", "极低（360p）")},
                 this::optProfile, v -> {
@@ -542,19 +477,8 @@ final class SettingsMenu {
     }
 
     private void applyOptProfile(int v) {
-        // Equilibrado Mali is NOT the Toaster preset any more (2026-12-05: Eai picked the Mali profile
-        // and 540p base resolution, and the game still booted 360p — setLowEnd(2) here forced
-        // resolution_360 over his explicit 540p choice, and the two settings wrote the same keys
-        // with no coordination, so whichever he touched last won silently). The profile is the 30 fps
-        // lock + the bundle + warm-up back on; it keeps the resolution the player picked (360p if
-        // they never changed it). Torradeira (v == 2) still applies the low-end preset, 360p included.
-        // If the preset flag is on but the resolution is no longer the preset's (an explicit pick
-        // since), the preset is off in fact: clear the flag so the toggle and the row agree.
-        if (v == 2) setLowEnd(2);  // (360p; the brightness goes to 20 when it was 0)
-        else if (v == 1) {
-            String presetRes = lowEnd() == 2 ? "resolution_360" : lowEnd() == 1 ? "resolution_540" : "";
-            if (lowEnd() != 0 && !presetRes.equals(chosen(RESOLUTIONS))) ini.set("low_end", null);
-        } else setLowEnd(0);  // (puts back the resolution and frame rate you had)
+        if (v == 1 || v == 2) setLowEnd(2);  // (360p; the brightness goes to 20 when it was 0)
+        else setLowEnd(0);  // (puts back the resolution and frame rate you had)
         ini.set("opt_profile", v == 1 ? "mali" : v == 2 ? "torradeira" : "original");
         put("no_shadows", true);
         put("fast_textures", true);
@@ -675,28 +599,13 @@ final class SettingsMenu {
         header(tr("Resolution", "分辨率"));
         note(tr("The game's 3D resolution. On the handheld console it's 1280x720; docked, 1920x1080. Higher: sharper, "
                         + "and more work for the GPU.", "掌机模式下游戏以 1280×720 绘制，底座模式为 1920×1080。提高分辨率画面更清晰，GPU 负载也更高。"));
-        // An explicit base resolution (not exclusive(): the low-end preset owns the resolution, so
-        // the pick also turns the preset off — otherwise a 540p pick while Toaster was on left
-        // low_end=2 behind, and the next profile/Toaster tap forced 360p back, so the choice never
-        // stuck across a restart (2026-12-05, Eai). Clearing the flag here, without restoring (the
-        // resolution just picked IS the choice), makes it stick; the preset can still be picked
-        // deliberately from the Performance mode row or the Optimization page.
-        choice(tr("Base resolution", "基础分辨率"),
+        exclusive(tr("Base resolution", "基础分辨率"),
                 tr("The resolution the game renders at in handheld mode, without turning on docked mode. 540p is for weak "
                         + "phones, 360p for the weakest (menus and text get softer too). With Fullscreen fit it keeps the screen's shape (16:10: "
                         + "1280x800, 1600x1000, 1920x1200). Takes effect on the next start.", "不开底座模式时游戏的渲染分辨率。540p 适合性能较弱的手机，360p 适合最弱的机器（菜单文字也会变模糊）。配合全屏适配会按屏幕比例调整（16:10 屏为 1280×800、1600×1000、1920×1200）。下次启动生效。"),
                 new String[] {tr("720p (1280x720, the game's)", "720p（1280×720，游戏默认）"), "360p (640x360)", "540p (960x540)",
                         "900p (1600x900)", "1080p (1920x1080)"},
-                () -> {
-                    String c = chosen(RESOLUTIONS);
-                    for (int i = RESOLUTIONS.length - 1; i > 0; i--)
-                        if (RESOLUTIONS[i].equals(c)) return i;
-                    return 0;
-                },
-                v -> {
-                    choose(RESOLUTIONS, v == 0 ? "" : RESOLUTIONS[v]);
-                    if (lowEnd() != 0) ini.set("low_end", null);
-                });
+                new String[] {null, "resolution_360", "resolution_540", "resolution_900", "resolution_1080"});
         exclusive(tr("Aspect ratio", "宽高比"),
                 tr("The shape of the picture on your screen. 16:9 is the game's own, with black bars on a screen of "
                         + "another shape. The forced shapes stretch the game's picture (at once). Fullscreen fit renders the "
@@ -2393,9 +2302,9 @@ final class SettingsMenu {
     // ---- rows -----------------------------------------------------------------------------------------------------------
 
     private void header(String title) {
-        TextView t = text(title, 17, GOLD, true);
+        TextView t = text(title, 18, GOLD, true);
         t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(dp(4), dp(10), 0, dp(3));
+        t.setPadding(dp(4), dp(16), 0, dp(4));
         list.addView(t);
         View line = rule(EDGE, 1);
         list.addView(line);
@@ -2403,7 +2312,7 @@ final class SettingsMenu {
 
     private void note(String s) {
         TextView t = text(s, 13, DIM, false);
-        t.setPadding(dp(4), dp(4), dp(4), dp(2));
+        t.setPadding(dp(4), dp(6), dp(4), dp(2));
         list.addView(t);
     }
 
@@ -2411,7 +2320,7 @@ final class SettingsMenu {
     // wants to read as one in every theme). Used by the Optimization page's Toaster warning.
     private void warn(String s) {
         TextView t = text("⚠  " + s, 13, 0xFFF2C94C, true);
-        t.setPadding(dp(10), dp(8), dp(10), dp(8));
+        t.setPadding(dp(14), dp(10), dp(14), dp(10));
         t.setBackground(plate(ROW, 1, 2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2434,18 +2343,18 @@ final class SettingsMenu {
         outer.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        olp.setMargins(0, dp(3), 0, 0);
+        olp.setMargins(0, dp(4), 0, 0);
         outer.setLayoutParams(olp);
         outer.setBackground(plate(ROW, 1, 2));
         LinearLayout r = new LinearLayout(activity);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(10), dp(7), dp(6), dp(7));
+        r.setPadding(dp(14), dp(10), dp(8), dp(10));
         TextView t = text(title, 16, CREAM, false);
         r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         value.setPadding(dp(8), 0, dp(8), 0);
         r.addView(value);
         final TextView helpText = text(help, 13, DIM, false);
-        helpText.setPadding(dp(10), 0, dp(10), dp(7));
+        helpText.setPadding(dp(14), 0, dp(14), dp(10));
         helpText.setVisibility(View.GONE);
         TextView q = text("?", 15, GOLD, true);
         q.setGravity(Gravity.CENTER);
@@ -2454,7 +2363,7 @@ final class SettingsMenu {
         ring.setStroke(dp(1), EDGE);
         q.setBackground(ring);
         q.setOnClickListener(x -> helpText.setVisibility(helpText.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
-        r.addView(q, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        r.addView(q, new LinearLayout.LayoutParams(dp(30), dp(30)));
         outer.addView(r);
         outer.addView(helpText);
         return outer;
@@ -2493,11 +2402,11 @@ final class SettingsMenu {
         root.setBackground(plate(PANEL, 2, 0));
         LinearLayout top = new LinearLayout(activity);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(12), dp(6), dp(6), dp(6));
+        top.setPadding(dp(16), dp(8), dp(8), dp(8));
         TextView t = text("◆  " + title, 18, GOLD, true);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         TextView close = text("✕", 20, CREAM, false);
-        close.setPadding(dp(10), dp(2), dp(10), dp(2));
+        close.setPadding(dp(12), dp(2), dp(12), dp(2));
         close.setBackground(plate(ROW, 1, 16));
         close.setOnClickListener(v -> d.dismiss());
         top.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -2507,13 +2416,13 @@ final class SettingsMenu {
         root.addView(rule(GREEN, 1));
         LinearLayout items = new LinearLayout(activity);
         items.setOrientation(LinearLayout.VERTICAL);
-        items.setPadding(dp(8), dp(4), dp(8), dp(8));
+        items.setPadding(dp(10), dp(6), dp(10), dp(10));
         for (int i = 0; i < options.length; i++) {
             final int k = i;
             final boolean on = i == current;
             LinearLayout r = new LinearLayout(activity);
             r.setGravity(Gravity.CENTER_VERTICAL);
-            r.setPadding(dp(10), dp(9), dp(10), dp(9));
+            r.setPadding(dp(14), dp(12), dp(14), dp(12));
             r.setBackground(on ? gold() : plate(ROW, 1, 2));
             TextView name = text((on ? "◆  " : "") + options[i], 16, on ? INK : CREAM, on);
             r.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -2535,7 +2444,7 @@ final class SettingsMenu {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             DisplayMetrics m = activity.getResources().getDisplayMetrics();
-            w.setLayout(Math.min(dp(400), (int) (m.widthPixels * 0.56f)), ViewGroup.LayoutParams.WRAP_CONTENT);
+            w.setLayout(Math.min(dp(460), (int) (m.widthPixels * 0.6f)), ViewGroup.LayoutParams.WRAP_CONTENT);
         }
         d.show();
     }
@@ -2544,7 +2453,7 @@ final class SettingsMenu {
     private GradientDrawable gold() {
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] {GOLD, EDGE});
         g.setStroke(dp(1), CREAM);
-        g.setCornerRadius(dp(6));
+        g.setCornerRadius(dp(8));
         return g;
     }
 
@@ -2753,7 +2662,7 @@ final class SettingsMenu {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fill);
         d.setStroke(dp(strokeDp), EDGE);
-        d.setCornerRadius(dp(Math.max(radiusDp, 4)));  // (rounded glass, tighter than before)
+        d.setCornerRadius(dp(Math.max(radiusDp, 6)));  // (rounded glass)
         return d;
     }
 
@@ -2762,9 +2671,6 @@ final class SettingsMenu {
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * scale);
         t.setTextColor(color);
-        // Stronger soft shadow: the glass is more see-through now (60% panel), so the text needs
-        // a darker halo to read over a bright game scene behind it
-        t.setShadowLayer(dp(2), 0, dp(1), 0xCC000000);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }

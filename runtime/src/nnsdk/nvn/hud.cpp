@@ -25,7 +25,6 @@
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/present_rotate.h"
-#include "nnsdk/nvn/shaders/spirv.h"
 #include "nnsdk/runtime.h"
 #include "nnsdk/ini.h"
 
@@ -51,15 +50,12 @@ uint32_t find_memory(uint32_t bits, VkMemoryPropertyFlags props) {
     return UINT32_MAX;
 }
 
-constexpr uint32_t kW = 56, kH = 34;       // the FPS number alone, when every stats line is off (scale-4 digits)
-constexpr int32_t kX = 8, kY = 8;          // top-left corner, in window pixels
-// The stats panel: big enough for scale-4 FPS + scale-3 grouped lines (at most six lines: FPS,
-// 1% low + GPU, CPU + RAM, heat + shaders, dynamic resolution, debug warning).
-constexpr uint32_t kStatsW = 600, kStatsH = 280;
-constexpr int kStatsPad = 12, kStatsLines = 6;
-constexpr int kAccent = 6;  // the coloured strip on the panel's left edge (the FPS colour)
-// Full panel vs compact (FPS + DR only), kept in mhr.ini as hud_mode; hidden is fps_on as before.
-constexpr int kModeFull = 0, kModeCompact = 1;
+constexpr uint32_t kW = 44, kH = 26;       // en píxeles del swapchain (1920x1080): solo el número, que no estorbe
+constexpr int32_t kX = 8, kY = 8;          // esquina superior izquierda
+// The overlay with its other lines: a box at most this big (scale-2 text, 12 x 20 pixels a character and a line;
+// the FPS line is scale 3, and the dynamic resolution line makes nine lines at most)
+constexpr uint32_t kStatsW = 360, kStatsH = 210;
+constexpr int kStatsPad = 8, kStatsLines = 9;
 std::atomic<int> g_building{0};  // pipelines in the background threads (shader_queued / shader_done)
 // El panel de ajustes (ver hud.h): un cajón que sale del borde derecho, de un tercio del ancho de la pantalla y toda su
 // altura, con una fila por ajuste.
@@ -101,9 +97,6 @@ struct Rgba {
     uint8_t r, g, b, a;
 };
 constexpr Rgba kBack{12, 12, 14, 255};
-constexpr Rgba kBackHud{12, 12, 14, 128};  // the stats panel's background: 50% alpha, blended with the
-                                            // game picture on the GPU (blend_draw below; draw_stats/draw only —
-                                            // the side panel keeps kBack, it is still copied opaquely)
 constexpr Rgba kGood{80, 210, 110, 255}, kWarn{235, 195, 60, 255}, kBad{235, 80, 70, 255};
 constexpr Rgba kEdge{58, 58, 66, 255}, kText{232, 232, 238, 255}, kOff{74, 74, 84, 255}, kKnob{240, 240, 244, 255};
 constexpr Rgba kDim{150, 150, 160, 255}, kLine{34, 34, 40, 255};
@@ -135,360 +128,6 @@ bool read_touch(Touch* t) {
     return t->serial == in->touch_serial.load(std::memory_order_acquire);  // si cambió a medias, al frame siguiente
 }
 
-// The stats panel's background, semi-transparent (2026-12-05: Eai wants to see the game through
-// it). Verified first: the comment in draw_stats was right about the copy path — vkCmdCopyBufferToImage
-// overwrites the game pixels, it cannot blend — but wrong that blending has to cost 17%: that was
-// the CPU reading the picture back. The blend is a draw on the GPU instead: the panel's bitmap as a
-// sampled image, one fullscreen-triangle quad over the panel's rectangle, SRC_ALPHA over what is
-// already on the swapchain image. Same shaders (present_turn.vert/frag) and push-descriptor pattern
-// as the pre-rotation draw (present_rotate.cpp), same render-pass shape, only the attachment loads
-// instead of clearing, and the render area is just the panel's rectangle (a full-screen load would
-// read the whole picture back out of memory on this tile GPU). The panel's background is 50% alpha
-// (kBackHud); the text, border, accent strip and divider stay opaque. Any failure at setup, or no
-// push descriptors on this device, falls back to the opaque copy (today's path) and stays there; a
-// framebuffer that cannot be made just skips the HUD for that frame.
-struct BlendTarget {
-    VkImage image = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
-    VkFramebuffer framebuffer = VK_NULL_HANDLE;
-};
-struct Blend {
-    VkImage image = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
-    VkSampler sampler = VK_NULL_HANDLE;
-    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
-    VkPipelineLayout layout = VK_NULL_HANDLE;
-    VkRenderPass pass = VK_NULL_HANDLE;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    VkFormat format = VK_FORMAT_UNDEFINED;
-    std::vector<BlendTarget> targets;
-    PFN_vkCmdPushDescriptorSetKHR push = nullptr;
-    int image_layout = 0;  // 0 undefined, 1 transfer-dst, 2 shader-read
-    bool failed = false, logged = false, target_logged = false, setup_logged = false;
-};
-Blend g_blend;
-
-bool blend_fail(Blend& b, const char* why) {
-    if (!b.logged) {
-        b.logged = true;
-        NVN_LOG("hud: panel opaco (%s); sin mezcla en la GPU\n", why);
-    }
-    b.failed = true;
-    return false;
-}
-VkShaderModule blend_module(const uint32_t* code, size_t size) {
-    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = size;
-    mi.pCode = code;
-    VkShaderModule m = VK_NULL_HANDLE;
-    if (vkCreateShaderModule(vk()->device, &mi, nullptr, &m) != VK_SUCCESS) return VK_NULL_HANDLE;
-    return m;
-}
-void blend_drop_targets(Blend& b) {
-    VkContext* c = vk();
-    if (!c) return;
-    for (const BlendTarget& t : b.targets) {
-        if (t.framebuffer) vkDestroyFramebuffer(c->device, t.framebuffer, nullptr);
-        if (t.view) vkDestroyImageView(c->device, t.view, nullptr);
-    }
-    b.targets.clear();
-}
-void blend_reset(Blend& b) {  // everything that depended on the swapchain's format
-    VkContext* c = vk();
-    blend_drop_targets(b);
-    if (!c) return;
-    if (b.pipeline) vkDestroyPipeline(c->device, b.pipeline, nullptr);
-    if (b.pass) vkDestroyRenderPass(c->device, b.pass, nullptr);
-    if (b.layout) vkDestroyPipelineLayout(c->device, b.layout, nullptr);
-    if (b.set_layout) vkDestroyDescriptorSetLayout(c->device, b.set_layout, nullptr);
-    if (b.sampler) vkDestroySampler(c->device, b.sampler, nullptr);
-    if (b.view) vkDestroyImageView(c->device, b.view, nullptr);
-    if (b.image) vkDestroyImage(c->device, b.image, nullptr);
-    if (b.memory) vkFreeMemory(c->device, b.memory, nullptr);
-    b.pipeline = VK_NULL_HANDLE;
-    b.pass = VK_NULL_HANDLE;
-    b.layout = VK_NULL_HANDLE;
-    b.set_layout = VK_NULL_HANDLE;
-    b.sampler = VK_NULL_HANDLE;
-    b.view = VK_NULL_HANDLE;
-    b.image = VK_NULL_HANDLE;
-    b.memory = VK_NULL_HANDLE;
-    b.format = VK_FORMAT_UNDEFINED;
-    b.image_layout = 0;
-}
-bool blend_setup(Blend& b, VkFormat format) {
-    if (b.failed) return false;
-    if (b.pipeline && b.format == format) return true;
-    VkContext* c = vk();
-    if (!c) return blend_fail(b, "sin Vulkan");
-    if (!c->push_descriptor) return blend_fail(b, "sin VK_KHR_push_descriptor");
-    b.push = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR"));
-    if (!b.push) return blend_fail(b, "sin vkCmdPushDescriptorSetKHR");
-    if (b.pipeline) blend_reset(b);  // the format changed: drop what depended on it (the swapchain
-                                     // was rebuilt first, and that waits for the presents in flight)
-    // The sampler: nearest, so the glyphs stay crisp.
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    si.magFilter = si.minFilter = VK_FILTER_NEAREST;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    if (vkCreateSampler(c->device, &si, nullptr, &b.sampler) != VK_SUCCESS) return blend_fail(b, "sin sampler");
-    const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-                                               VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    dl.bindingCount = 1;
-    dl.pBindings = &binding;
-    if (vkCreateDescriptorSetLayout(c->device, &dl, nullptr, &b.set_layout) != VK_SUCCESS)
-        return blend_fail(b, "sin el layout del descriptor");
-    const VkPushConstantRange pc{VK_SHADER_STAGE_VERTEX_BIT, 0, 24};
-    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pl.setLayoutCount = 1;
-    pl.pSetLayouts = &b.set_layout;
-    pl.pushConstantRangeCount = 1;
-    pl.pPushConstantRanges = &pc;
-    if (vkCreatePipelineLayout(c->device, &pl, nullptr, &b.layout) != VK_SUCCESS)
-        return blend_fail(b, "sin el layout del pipeline");
-    // The render pass: one attachment, the swapchain image, loaded (the game picture is already on
-    // it) and left in TRANSFER_DST_OPTIMAL, as the paths after the HUD expect it.
-    VkAttachmentDescription at{};
-    at.format = format;
-    at.samples = VK_SAMPLE_COUNT_1_BIT;
-    at.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    at.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    at.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    at.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    at.initialLayout = at.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    const VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription sub{};
-    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sub.colorAttachmentCount = 1;
-    sub.pColorAttachments = &ref;
-    VkSubpassDependency deps[2]{};
-    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-    deps[0].dstSubpass = 0;
-    deps[0].srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    deps[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    deps[1].srcSubpass = 0;
-    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    deps[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    deps[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
-    VkRenderPassCreateInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    rp.attachmentCount = 1;
-    rp.pAttachments = &at;
-    rp.subpassCount = 1;
-    rp.pSubpasses = &sub;
-    rp.dependencyCount = 2;
-    rp.pDependencies = deps;
-    if (vkCreateRenderPass(c->device, &rp, nullptr, &b.pass) != VK_SUCCESS) return blend_fail(b, "sin el render pass");
-    const VkShaderModule vert = blend_module(k_present_turn_vert_spv, sizeof k_present_turn_vert_spv);
-    const VkShaderModule frag = blend_module(k_present_turn_frag_spv, sizeof k_present_turn_frag_spv);
-    VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
-                                                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vert;
-    stages[0].pName = "main";
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = frag;
-    stages[1].pName = "main";
-    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-    vp.viewportCount = vp.scissorCount = 1;
-    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode = VK_CULL_MODE_NONE;
-    rs.lineWidth = 1.0f;
-    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState blend{};
-    blend.blendEnable = VK_TRUE;
-    blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-    blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    blend.colorBlendOp = VK_BLEND_OP_ADD;
-    blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-    blend.alphaBlendOp = VK_BLEND_OP_ADD;
-    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
-                           VK_COLOR_COMPONENT_A_BIT;
-    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    cb.attachmentCount = 1;
-    cb.pAttachments = &blend;
-    const VkDynamicState dynamic[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dy.dynamicStateCount = 2;
-    dy.pDynamicStates = dynamic;
-    VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    gi.stageCount = 2;
-    gi.pStages = stages;
-    gi.pVertexInputState = &vi;
-    gi.pInputAssemblyState = &ia;
-    gi.pViewportState = &vp;
-    gi.pRasterizationState = &rs;
-    gi.pMultisampleState = &ms;
-    gi.pColorBlendState = &cb;
-    gi.pDynamicState = &dy;
-    gi.layout = b.layout;
-    gi.renderPass = b.pass;
-    const VkResult r = vert && frag ? vkCreateGraphicsPipelines(c->device, VK_NULL_HANDLE, 1, &gi, nullptr, &b.pipeline)
-                                    : VK_ERROR_INITIALIZATION_FAILED;
-    if (vert) vkDestroyShaderModule(c->device, vert, nullptr);
-    if (frag) vkDestroyShaderModule(c->device, frag, nullptr);
-    if (r != VK_SUCCESS) return blend_fail(b, "sin el pipeline");
-    // The panel's bitmap as a sampled image, in the swapchain's own format (the buffer's bytes are
-    // already in that order: draw_stats swizzles them for BGRA).
-    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ii.imageType = VK_IMAGE_TYPE_2D;
-    ii.format = format;
-    ii.extent = {kStatsW, kStatsH, 1};
-    ii.mipLevels = 1;
-    ii.arrayLayers = 1;
-    ii.samples = VK_SAMPLE_COUNT_1_BIT;
-    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(c->device, &ii, nullptr, &b.image) != VK_SUCCESS) return blend_fail(b, "sin la imagen");
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(c->device, b.image, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = find_memory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(c->device, &ai, nullptr, &b.memory) != VK_SUCCESS ||
-        vkBindImageMemory(c->device, b.image, b.memory, 0) != VK_SUCCESS)
-        return blend_fail(b, "sin memoria para la imagen");
-    VkImageViewCreateInfo viw{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    viw.image = b.image;
-    viw.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viw.format = format;
-    viw.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(c->device, &viw, nullptr, &b.view) != VK_SUCCESS) return blend_fail(b, "sin la vista");
-    b.format = format;
-    if (!b.setup_logged) {
-        b.setup_logged = true;
-        NVN_LOG("hud: panel translúcido (mezcla en la GPU, fondo 50%%)\n");
-    }
-    return true;
-}
-const BlendTarget* blend_target(Blend& b, VkImage image, VkExtent2D extent) {
-    for (const BlendTarget& t : b.targets)
-        if (t.image == image) return &t;
-    VkContext* c = vk();
-    BlendTarget t;
-    t.image = image;
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = b.format;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(c->device, &vi, nullptr, &t.view) != VK_SUCCESS) return nullptr;
-    VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    fi.renderPass = b.pass;
-    fi.attachmentCount = 1;
-    fi.pAttachments = &t.view;
-    fi.width = extent.width;
-    fi.height = extent.height;
-    fi.layers = 1;
-    if (vkCreateFramebuffer(c->device, &fi, nullptr, &t.framebuffer) != VK_SUCCESS) {
-        vkDestroyImageView(c->device, t.view, nullptr);
-        return nullptr;
-    }
-    b.targets.push_back(t);
-    return &b.targets.back();
-}
-void blend_barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout old_layout, VkImageLayout new_layout,
-                   VkPipelineStageFlags src_stage, VkAccessFlags src_access, VkPipelineStageFlags dst_stage,
-                   VkAccessFlags dst_access) {
-    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    b.srcAccessMask = src_access;
-    b.dstAccessMask = dst_access;
-    b.oldLayout = old_layout;
-    b.newLayout = new_layout;
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = image;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
-}
-// Draws the buffer's top-left bw x bh (drawn in window orientation, with the panel's background at
-// 50% alpha) over the swapchain image, blending with the game picture underneath. The shader turns
-// it when the swapchain is turned. If the framebuffer cannot be made, nothing is drawn this frame —
-// there is no fallback to the copy here: the bitmap was drawn straight into the buffer, and the
-// turned canvas it would need is stale.
-void blend_draw(Blend& b, VkCommandBuffer cmd, const Buffer& buf, uint32_t bw, uint32_t bh, uint32_t buf_w,
-                uint32_t buf_h, VkImage image, VkExtent2D extent) {
-    if (!bw || !bh || b.failed || !b.pipeline) return;
-    // The bitmap into the sampled image.
-    if (b.image_layout == 0) {
-        blend_barrier(cmd, b.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                      VK_ACCESS_TRANSFER_WRITE_BIT);
-    } else if (b.image_layout == 2) {
-        blend_barrier(cmd, b.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                      VK_ACCESS_TRANSFER_WRITE_BIT);
-    }
-    b.image_layout = 1;
-    VkBufferImageCopy region{};
-    region.bufferOffset = 0;
-    region.bufferRowLength = buf_w;
-    region.bufferImageHeight = buf_h;
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageOffset = {0, 0, 0};
-    region.imageExtent = {bw, bh, 1};
-    vkCmdCopyBufferToImage(cmd, buf.buffer, b.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    blend_barrier(cmd, b.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                  VK_ACCESS_SHADER_READ_BIT);
-    b.image_layout = 2;
-    const VkExtent2D image_extent = present_rotate::degrees() ? VkExtent2D{extent.height, extent.width} : extent;
-    const BlendTarget* t = blend_target(b, image, image_extent);
-    if (!t) {
-        if (!b.target_logged) {
-            b.target_logged = true;
-            NVN_LOG("hud: sin framebuffer para la mezcla; el panel no se dibuja\n");
-        }
-        return;
-    }
-    const VkRect2D to = present_rotate::turned({{kX, kY}, {bw, bh}});
-    const VkClearValue clear{};
-    VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    bi.renderPass = b.pass;
-    bi.framebuffer = t->framebuffer;
-    bi.renderArea = to;  // just the panel: a full-screen load would read the whole picture out of memory
-    bi.clearValueCount = 1;  // (ignored: the attachment loads)
-    bi.pClearValues = &clear;
-    vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, b.pipeline);
-    const VkViewport viewport{static_cast<float>(to.offset.x), static_cast<float>(to.offset.y),
-                              static_cast<float>(to.extent.width), static_cast<float>(to.extent.height), 0.0f, 1.0f};
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
-    vkCmdSetScissor(cmd, 0, 1, &to);
-    const VkDescriptorImageInfo in{b.sampler, b.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w.dstBinding = 0;
-    w.descriptorCount = 1;
-    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w.pImageInfo = &in;
-    b.push(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, b.layout, 0, 1, &w);
-    // The source coordinates over the viewport (same mapping as present_rotate::draw, over the
-    // panel's bw x bh inside its kStatsW x kStatsH bitmap).
-    const float cw = static_cast<float>(bw) / kStatsW, ch = static_cast<float>(bh) / kStatsH;
-    const int deg = present_rotate::degrees();
-    float pc[6] = {0.0f, 0.0f, cw, 0.0f, 0.0f, ch};
-    if (deg == 90) {
-        pc[0] = 0.0f; pc[1] = ch; pc[2] = 0.0f; pc[3] = -ch; pc[4] = cw; pc[5] = 0.0f;
-    } else if (deg == 270) {
-        pc[0] = cw; pc[1] = 0.0f; pc[2] = 0.0f; pc[3] = ch; pc[4] = -cw; pc[5] = 0.0f;
-    }
-    vkCmdPushConstants(cmd, b.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 24, pc);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(cmd);
-}
-
 class Hud {
 public:
     void real_frame(int64_t now) {
@@ -511,17 +150,12 @@ public:
         // choice also holds the next time the game opens. Off by default (RE6: the user's call, 2026-11-26; it was
         // no_fps, on unless that said 1).
         if (const bool file = !NVN_FLAG("fps_on"); !flag_seen_ || file != flag_) flag_seen_ = true, flag_ = hidden_ = file;
-        if (!mode_seen_) {  // full or compact panel, from mhr.ini (hud_mode = 1 is compact); read once
-            mode_seen_ = true;
-            mode_ = nnsdk::ini::number("hud_mode") >= 1.0f ? kModeCompact : kModeFull;
-        }
         const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
         gestures(extent, now);
         if (failed_) return;
         const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
         if (!bgra && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB) return;
-        hud_w_ = hud_h_ = 0;  // the box drawn this frame (0: nothing on screen to tap)
         const bool stats = !NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_gpu") || !NVN_FLAG("no_hud_ram") ||
                            !NVN_FLAG("no_hud_heat") || !NVN_FLAG("no_hud_shaders");
         if (!hidden_ && stats) {
@@ -530,35 +164,23 @@ public:
                 sample(now);
                 Buffer& b = *uploads.counter;
                 uint32_t bw = 0, bh = 0;
-                // The blend draws the bitmap straight out of the buffer (the shader turns it when
-                // the swapchain is turned); the copy turns it on the CPU first.
-                const bool blend = blend_setup(g_blend, format);
-                draw_stats(blend ? reinterpret_cast<Rgba*>(b.data) : canvas(b, kStatsW, kStatsH), bgra, &bw, &bh);
-                if (blend) {
-                    blend_draw(g_blend, cmd, b, bw, bh, kStatsW, kStatsH, image, extent);
-                } else {
-                    VkBufferImageCopy region{};
-                    region.bufferRowLength = kStatsW;
-                    region.bufferImageHeight = kStatsH;
-                    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                    region.imageOffset = {kX, kY, 0};
-                    region.imageExtent = {bw, bh, 1};
-                    overlay_copy(cmd, b, image, region, kStatsW, kStatsH, true);
-                }
+                draw_stats(canvas(b, kStatsW, kStatsH), bgra, &bw, &bh);
+                VkBufferImageCopy region{};
+                region.bufferRowLength = kStatsW;
+                region.bufferImageHeight = kStatsH;
+                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.imageOffset = {kX, kY, 0};
+                region.imageExtent = {bw, bh, 1};
+                overlay_copy(cmd, b, image, region, kStatsW, kStatsH, true);
             }
         } else if (!hidden_ && extent.width >= kX + kW && extent.height >= kY + kH && reserve(uploads.counter, kW, kH)) {
             Buffer& b = *uploads.counter;
-            const bool blend = blend_setup(g_blend, format);
-            draw(blend ? reinterpret_cast<Rgba*>(b.data) : canvas(b, kW, kH), bgra);
-            if (blend) {
-                blend_draw(g_blend, cmd, b, kW, kH, kW, kH, image, extent);
-            } else {
-                VkBufferImageCopy region{};
-                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                region.imageOffset = {kX, kY, 0};
-                region.imageExtent = {kW, kH, 1};
-                overlay_copy(cmd, b, image, region, kW, kH, true);
-            }
+            draw(canvas(b, kW, kH), bgra);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageOffset = {kX, kY, 0};
+            region.imageExtent = {kW, kH, 1};
+            overlay_copy(cmd, b, image, region, kW, kH, true);
         }
         record_panel(uploads, cmd, image, extent, bgra, now);
     }
@@ -674,10 +296,6 @@ private:
                     opened_by_ = t.serial;
                     touch_handled_ = t.serial;  // al levantar este mismo dedo no pasa nada más
                 } else if (ended) {
-                    // A tap on the overlay itself cycles it: full -> compact -> hidden. The tap
-                    // also reaches the game (the loader shares the touch, it can't be consumed),
-                    // but the overlay's corner has no game function and no touch button on it.
-                    if (std::abs(dx) < 32 && std::abs(dy) < 32 && on_overlay(t.x, t.y)) cycle_overlay();
                     touch_handled_ = t.serial;
                 }
             } else if (dx > w / 12 && std::abs(dy) * 2 < dx) {
@@ -709,26 +327,6 @@ private:
         panel_dirty_ = true;
         nnsdk::ini::set("fps_on", hidden ? "0" : "1");
         NVN_LOG("hud: contador de FPS %s desde el panel\n", hidden ? "apagado" : "encendido");
-    }
-    // Is a window pixel on the overlay box drawn last frame? The box sits at (kX, kY) in window
-    // pixels whatever the rotation is (overlay_copy turns it onto the swapchain), so the test
-    // needs no rotation mapping.
-    bool on_overlay(int x, int y) const {
-        return hud_w_ > 0 && x >= kX && y >= kY && x < kX + hud_w_ && y < kY + hud_h_;
-    }
-    // Full -> compact -> hidden (hidden writes fps_on = 0, so it holds at the next start; the side
-    // panel's FPS row turns it back on, keeping the compact/full choice). The compact/full choice
-    // itself is kept in mhr.ini as hud_mode.
-    void cycle_overlay() {
-        if (hidden_) return;  // nothing on screen to tap: use the side panel's FPS row
-        if (mode_ == kModeFull) {
-            mode_ = kModeCompact;
-            nnsdk::ini::set("hud_mode", "1");
-            NVN_LOG("hud: overlay resumido (toca nele para esconder)\n");
-        } else {
-            set_hidden(true);
-            NVN_LOG("hud: overlay escondido (abre o painel lateral para voltar)\n");
-        }
     }
     // "Cambiar carpeta": con el fichero <datos>/elegir_carpeta, la pantalla de inicio de la app (que normalmente arranca el
     // juego directamente) vuelve a salir la próxima vez que se abra, para elegir otra carpeta; ella misma borra el fichero.
@@ -998,172 +596,89 @@ private:
             low_fps_ = sorted[at] > 0 ? static_cast<float>(1000.0 / sorted[at]) : 0.0f;
         }
     }
-    // The panel: FPS big on top with the frame time next to it, a divider, then one grouped line
-    // each — 1% low + GPU, CPU + RAM, heat + shaders — the dynamic-resolution level when active,
-    // and a debug warning. Labels dim, values bright, so it reads at a glance; a coloured strip
-    // on the left edge (the FPS colour) and a thin border make it a panel that reads over any
-    // scene, bright or dark. Compact mode keeps only the FPS line and the DR line.
-    // NOTE on translucency: the panel's background is 50% alpha (kBackHud) and blends with the game
-    // picture on the GPU (blend_draw above: the copy path can't blend, and reading the picture back
-    // to the CPU cost 17% of the presenting thread). The text, border, accent strip and divider stay
-    // opaque. If the blend can't be set up on this device, the panel falls back to the opaque copy
-    // and the background reads as solid dark (the compositor ignores the alpha channel).
-    // bw, bh: the part of the buffer drawn.
+    // The box: the FPS (in its colour, bigger than the rest so it reads at a glance) and each line that's on.
+    // bw, bh: the part of the buffer drawn. Lines have their own scale (the FPS one is 3, the rest 2).
     void draw_stats(Rgba* px, bool bgra, uint32_t* bw, uint32_t* bh) {
         if (last_real_ - text_at_ > 250000000 || !text_at_) {
             text_at_ = last_real_;
             shown_ = static_cast<int>(reals_.size() + generated_.size());
         }
-        struct Seg {
-            char text[32];
-            Rgba color;
-            int scale = 3;
-        };
         struct Line {
-            Seg segs[5];
-            int nsegs = 0;
-            int width() const {
-                int w = 0;
-                for (int k = 0; k < nsegs; k++) w += static_cast<int>(strlen(segs[k].text)) * 6 * segs[k].scale;
-                return w;
-            }
-            int height() const {
-                int h = 0;
-                for (int k = 0; k < nsegs; k++) h = std::max(h, 7 * segs[k].scale);
-                return h;
-            }
+            char text[40];
+            Rgba color;
+            int scale = 2;
         };
         Line lines[kStatsLines];
         int n = 0;
-        auto next_line = [&]() -> Line* { return n < kStatsLines ? &lines[n++] : nullptr; };
-        auto add = [](Line& l, const char* text, Rgba color, int scale) {
-            if (l.nsegs >= 5) return;
-            snprintf(l.segs[l.nsegs].text, sizeof l.segs[l.nsegs].text, "%s", text);
-            l.segs[l.nsegs].color = color;
-            l.segs[l.nsegs].scale = scale;
-            l.nsegs++;
-        };
         const int target = generated_.empty() ? 30 : 60;
         const Rgba fps_color = shown_ >= target - 1 ? kGood : shown_ >= target * 5 / 6 ? kWarn : kBad;
-        const bool compact = mode_ == kModeCompact;
-        char tmp[32];
-        // Line 1: the FPS big, the frame time next to it (and the real count with frame generation).
-        if (Line* l = next_line()) {
-            snprintf(tmp, sizeof tmp, "%d", std::min(shown_, 999));
-            add(*l, tmp, fps_color, 4);
-            add(*l, " FPS", fps_color, 4);
-            if (!NVN_FLAG("no_hud_frametime")) {
-                snprintf(tmp, sizeof tmp, "  %.1f", frame_ms_);
-                add(*l, tmp, kText, 3);
-                add(*l, " MS", kDim, 3);
-            }
-            if (!generated_.empty()) {
-                snprintf(tmp, sizeof tmp, "  %d REAL", static_cast<int>(reals_.size()));
-                add(*l, tmp, kDim, 3);
-            }
-        }
-        if (!compact) {
-            // Line 2: the 1% low and the GPU load (each only if its own switch is on).
-            if (!NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_gpu")) {
-                if (Line* l = next_line()) {
-                    if (!NVN_FLAG("no_hud_frametime")) {
-                        add(*l, "1% LOW ", kDim, 3);
-                        snprintf(tmp, sizeof tmp, "%.0f", low_fps_);
-                        add(*l, tmp, kText, 3);
-                    }
-                    if (!NVN_FLAG("no_hud_gpu")) {
-                        add(*l, "  GPU ", kDim, 3);
-                        if (gpu_ >= 0) {
-                            snprintf(tmp, sizeof tmp, "%d%%", gpu_);
-                            add(*l, tmp, gpu_ >= 95 ? kWarn : kText, 3);
-                        } else {
-                            add(*l, "N/A", kDim, 3);
-                        }
-                    }
-                }
-            }
-            // Line 3: CPU use and memory (this process, then used/total of the phone).
-            if (!NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_ram")) {
-                if (Line* l = next_line()) {
-                    if (!NVN_FLAG("no_hud_cpu")) {
-                        add(*l, "CPU ", kDim, 3);
-                        if (cpu_ >= 0) {
-                            snprintf(tmp, sizeof tmp, "%d%%", cpu_);
-                            add(*l, tmp, cpu_ >= 85 ? kWarn : kText, 3);
-                        } else {
-                            add(*l, "--", kDim, 3);
-                        }
-                    }
-                    if (!NVN_FLAG("no_hud_ram")) {
-                        add(*l, "  RAM ", kDim, 3);
-                        snprintf(tmp, sizeof tmp, "%.1f GB  %.1f/%.1f", ram_app_, ram_used_, ram_total_);
-                        add(*l, tmp, ram_total_ > 0 && ram_used_ > ram_total_ * 0.9f ? kWarn : kText, 3);
-                    }
-                }
-            }
-            // Line 4: heat (Android's thermal headroom) and the pipelines being built.
-            if (!NVN_FLAG("no_hud_heat") || !NVN_FLAG("no_hud_shaders")) {
-                if (Line* l = next_line()) {
-                    if (!NVN_FLAG("no_hud_heat")) {
-                        const float h = nvn::thermal_headroom();
-                        add(*l, "HEAT ", kDim, 3);
-                        if (h >= 0.0f) {
-                            snprintf(tmp, sizeof tmp, "%d%%", static_cast<int>(h * 100.0f + 0.5f));
-                            add(*l, tmp, h >= 0.95f ? kBad : h >= 0.8f ? kWarn : kText, 3);
-                        } else {
-                            add(*l, "N/A", kDim, 3);
-                        }
-                    }
-                    if (!NVN_FLAG("no_hud_shaders")) {
-                        const int building = g_building.load(std::memory_order_relaxed);
-                        add(*l, "  SHADERS ", kDim, 3);
-                        snprintf(tmp, sizeof tmp, "%d", std::max(building, 0));
-                        add(*l, tmp, building > 0 ? kWarn : kDim, 3);
-                    }
-                }
-            }
-        }
+        if (generated_.empty()) snprintf(lines[n].text, sizeof lines[n].text, "%d FPS", std::min(shown_, 999));
+        else snprintf(lines[n].text, sizeof lines[n].text, "%d FPS  %d REAL", std::min(shown_, 999),
+                      static_cast<int>(reals_.size()));
+        lines[n].scale = 3;
+        lines[n++].color = fps_color;
         // The dynamic resolution governor (window.cpp, dynres_re6): which level the game is running at, so the
         // player sees the picture is stepped down on purpose — and that the shadows are off while at 0,50x.
         if (const int level = nvn::dynres_level(); level == 75 || level == 50) {
-            if (Line* l = next_line()) {
-                if (level == 50) add(*l, "DR 0,50x SEM SOMBRAS", kWarn, 3);
-                else add(*l, "DR 0,75x", kWarn, 3);
-            }
+            if (level == 50) snprintf(lines[n].text, sizeof lines[n].text, "DR 0,50x SEM SOMBRAS");
+            else snprintf(lines[n].text, sizeof lines[n].text, "DR 0,75x");
+            lines[n++].color = kWarn;
+        }
+        if (!NVN_FLAG("no_hud_frametime")) {
+            snprintf(lines[n].text, sizeof lines[n].text, "%.1f MS  1%% LOW %.0f", frame_ms_, low_fps_);
+            lines[n++].color = kText;
+        }
+        if (!NVN_FLAG("no_hud_cpu")) {
+            if (cpu_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "CPU %d%%", cpu_);
+            else snprintf(lines[n].text, sizeof lines[n].text, "CPU --");
+            lines[n++].color = cpu_ >= 85 ? kWarn : kText;
+        }
+        if (!NVN_FLAG("no_hud_gpu")) {
+            if (gpu_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "GPU %d%%", gpu_);
+            else snprintf(lines[n].text, sizeof lines[n].text, "GPU N/A");
+            lines[n++].color = gpu_ >= 95 ? kWarn : gpu_ < 0 ? kDim : kText;
+        }
+        if (!NVN_FLAG("no_hud_ram")) {
+            snprintf(lines[n].text, sizeof lines[n].text, "RAM %.1f GB  %.1f/%.1f", ram_app_, ram_used_, ram_total_);
+            lines[n++].color = ram_total_ > 0 && ram_used_ > ram_total_ * 0.9f ? kWarn : kText;
+        }
+        if (!NVN_FLAG("no_hud_heat")) {  // (Android's thermal headroom: 100 % is where it starts to throttle hard)
+            const float h = nvn::thermal_headroom();
+            if (h >= 0.0f) snprintf(lines[n].text, sizeof lines[n].text, "HEAT %d%%", static_cast<int>(h * 100.0f + 0.5f));
+            else snprintf(lines[n].text, sizeof lines[n].text, "HEAT N/A");
+            lines[n++].color = h >= 0.95f ? kBad : h >= 0.8f ? kWarn : h < 0.0f ? kDim : kText;
+        }
+        if (!NVN_FLAG("no_hud_shaders")) {
+            const int building = g_building.load(std::memory_order_relaxed);
+            snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", std::max(building, 0));
+            lines[n++].color = building > 0 ? kWarn : kDim;
         }
         // Debug → Detailed log or GPU breadcrumbs left on: the game runs at a third of its speed or less with either,
         // which looks like stutter and a low frame rate. Said here, so it isn't taken for the port being slow.
-        if (!compact && n < kStatsLines &&
-            (NVN_FLAG("verbose_log") || NVN_FLAG("breadcrumbs") || NVN_FLAG("breadcrumbs_compute") ||
-             NVN_FLAG("breadcrumbs_light"))) {
-            if (Line* l = next_line()) add(*l, "DEBUG ON  SLOW", kBad, 3);
+        if (n < kStatsLines && (NVN_FLAG("verbose_log") || NVN_FLAG("breadcrumbs") || NVN_FLAG("breadcrumbs_compute") ||
+                                NVN_FLAG("breadcrumbs_light"))) {
+            snprintf(lines[n].text, sizeof lines[n].text, "DEBUG ON  SLOW");
+            lines[n++].color = kBad;
         }
-        // The box, sized to what the lines need: content after the accent strip, a divider under the
-        // FPS line when there is more below it.
         size_t widest = 0;
-        for (int k = 0; k < n; k++) widest = std::max(widest, static_cast<size_t>(lines[k].width()));
-        const int content_x = kStatsPad + kAccent;
-        const int w = std::min<int>(kStatsW, content_x + static_cast<int>(widest) - 4 + kStatsPad);
-        const bool divider = n > 1;
-        int h = kStatsPad + lines[0].height();
-        int divider_y = 0;
-        if (divider) {
-            h += 6;
-            divider_y = h;
-            h += 2 + 8;
+        int tall = 0;
+        for (int k = 0; k < n; k++) {
+            widest = std::max(widest, strlen(lines[k].text) * 6 * static_cast<size_t>(lines[k].scale));
+            tall += 7 * lines[k].scale + 6;  // (a line: its glyphs plus the gap to the next)
         }
-        for (int k = 1; k < n; k++) {
-            h += lines[k].height();
-            if (k + 1 < n) h += 8;
-        }
-        h += kStatsPad;
-        const int hh = std::min<int>(kStatsH, h);
+        const int w = std::min<int>(kStatsW, static_cast<int>(widest) - 2 + 2 * kStatsPad);
+        const int h = std::min<int>(kStatsH, tall + 2 * kStatsPad - 6);
         const auto put = [&](int x, int y, Rgba c) {
-            if (x < 0 || y < 0 || x >= w || y >= hh) return;
+            if (x < 0 || y < 0 || x >= w || y >= h) return;
             px[y * static_cast<int>(kStatsW) + x] = bgra ? Rgba{c.b, c.g, c.r, c.a} : c;
         };
-        const auto text_at = [&](int x, int y, int scale, const char* s, Rgba c) {
-            for (; *s; s++, x += 6 * scale) {
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) put(x, y, kBack);
+        int y = kStatsPad;
+        for (int k = 0; k < n; k++) {
+            const int scale = lines[k].scale;
+            int x = kStatsPad;
+            for (const char* s = lines[k].text; *s; s++, x += 6 * scale) {
                 const Glyph* g = nullptr;
                 for (const Glyph& f : kFont)
                     if (f.c == *s) g = &f;
@@ -1172,44 +687,12 @@ private:
                     for (int b = 0; b < 5; b++)
                         if (g->rows[r] & (0x10 >> b))
                             for (int yy = 0; yy < scale; yy++)
-                                for (int xx = 0; xx < scale; xx++) put(x + b * scale + xx, y + r * scale + yy, c);
+                                for (int xx = 0; xx < scale; xx++) put(x + b * scale + xx, y + r * scale + yy, lines[k].color);
             }
-        };
-        for (int y = 0; y < hh; y++)
-            for (int x = 0; x < w; x++) put(x, y, kBackHud);
-        for (int x = 0; x < w; x++) {  // the border: top, bottom, right (the left edge is the accent strip)
-            put(x, 0, kEdge);
-            put(x, 1, kEdge);
-            put(x, hh - 2, kEdge);
-            put(x, hh - 1, kEdge);
-        }
-        for (int y = 0; y < hh; y++) {
-            put(w - 2, y, kEdge);
-            put(w - 1, y, kEdge);
-            for (int x = 0; x < kAccent; x++) put(x, y, fps_color);
-        }
-        if (divider)
-            for (int x = content_x; x < w - kStatsPad; x++) {
-                put(x, divider_y, kLine);
-                put(x, divider_y + 1, kLine);
-            }
-        int y = kStatsPad;
-        for (int k = 0; k < n; k++) {
-            const Line& l = lines[k];
-            int x = content_x;
-            for (int s = 0; s < l.nsegs; s++) {
-                const Seg& seg = l.segs[s];
-                text_at(x, y + (l.height() - 7 * seg.scale), seg.scale, seg.text, seg.color);
-                x += static_cast<int>(strlen(seg.text)) * 6 * seg.scale;
-            }
-            y += l.height();
-            if (k == 0 && divider) y += 6 + 2 + 8;
-            else if (k + 1 < n) y += 8;
+            y += 7 * scale + 6;
         }
         *bw = static_cast<uint32_t>(w);
-        *bh = static_cast<uint32_t>(hh);
-        hud_w_ = w;
-        hud_h_ = hh;
+        *bh = static_cast<uint32_t>(h);
     }
 
     void draw(Rgba* px, bool bgra) {
@@ -1232,7 +715,7 @@ private:
                         if (g->rows[r] & (0x10 >> b)) rect(x + b * scale, y + r * scale, scale, scale, c);
             }
         };
-        rect(0, 0, kW, kH, kBackHud);
+        rect(0, 0, kW, kH, kBack);
 
         // El número cambia cuatro veces por segundo, para que se pueda leer.
         if (last_real_ - text_at_ > 250000000 || !text_at_) {
@@ -1242,17 +725,10 @@ private:
         // Verde a su ritmo (30, o 60 con LSFG), amarillo si se queda corto, rojo si va mal.
         const int target = generated_.empty() ? 30 : 60;
         const Rgba color = shown_ >= target - 1 ? kGood : shown_ >= target * 5 / 6 ? kWarn : kBad;
-        // The same panel look as the stats box, small: border and the FPS colour on the left edge.
-        rect(0, 0, kW, 2, kEdge);
-        rect(0, kH - 2, kW, 2, kEdge);
-        rect(kW - 2, 0, 2, kH, kEdge);
-        rect(0, 0, 4, kH, color);
         char line[8];
         snprintf(line, sizeof line, "%d", std::min(shown_, 99));
-        const int width = static_cast<int>(strlen(line)) * 6 * 4 - 4;
-        text((static_cast<int>(kW) - width) / 2 + 2, 3, 4, line, color);
-        hud_w_ = static_cast<int>(kW);
-        hud_h_ = static_cast<int>(kH);
+        const int width = static_cast<int>(strlen(line)) * 6 * 3 - 3;
+        text((static_cast<int>(kW) - width) / 2, 3, 3, line, color);
     }
 
     std::shared_ptr<Buffer> panel_;
@@ -1265,9 +741,6 @@ private:
     float frame_ms_ = 0.0f, low_fps_ = 0.0f;
     bool failed_ = false;
     bool hidden_ = true, flag_ = true, flag_seen_ = false;  // the counter off; what fps_on said last (inverted)
-    int mode_ = kModeFull;                                  // full panel or compact (mhr.ini: hud_mode)
-    bool mode_seen_ = false;
-    int hud_w_ = 0, hud_h_ = 0;  // the overlay box drawn last frame, in window pixels (0: nothing drawn)
     bool panel_open_ = false, touch_seen_ = false, gesture_seen_ = false;
     uint64_t gpu_work_seen_ = 0;   // gpu_work_ns at the last sample
     int64_t gpu_seen_at_ = 0;
@@ -1295,7 +768,6 @@ Hud g_hud;
 }  // namespace
 
 void real_frame(int64_t now_ns) { g_hud.real_frame(now_ns); }
-void forget_blend_targets() { blend_drop_targets(g_blend); }
 void shader_queued() { g_building.fetch_add(1, std::memory_order_relaxed); }
 void shader_done() { g_building.fetch_sub(1, std::memory_order_relaxed); }
 void generated_frame() { g_hud.generated_frame(); }

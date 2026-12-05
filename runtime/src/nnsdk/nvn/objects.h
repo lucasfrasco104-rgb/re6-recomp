@@ -400,12 +400,6 @@ struct DropStats {
     std::atomic<uint64_t> run_ns{0}, run_max_ns{0}, wait_ns{0};  // run_max: el peor frame (suma de sus envíos)
     std::atomic<uint64_t> pipelines_live{0}, pipelines_live_ns{0};   // creadas en NvnSubmit con el frame parado
     std::atomic<uint64_t> pipelines_async{0}, draws_skipped{0};     // mandadas al hilo y draws sin dibujar esperándolas
-    std::atomic<uint64_t> draws{0};  // draws emitidos (para el log de ritmo: draws/frame)
-    std::atomic<uint64_t> multi_exploded{0};  // llamadas vkCmdDraw* de multi-draws explotados, uno por sub-draw (sin
-    // multiDrawIndirect: el driver stock de Mali no lo soporta, M2). Para el log de ritmo: cuántas llamadas cuesta
-    // la explosión por frame, frente a los draws lógicos de arriba.
-    std::atomic<uint64_t> occlusion_culled{0};  // draws saltados por la oclusión del frame anterior (M1): para el
-    // log de ritmo, cuántos se recortan por frame de media, frente a los draws emitidos de arriba.
     std::atomic<uint64_t> pipelines_known{0}, pipelines_known_ns{0};  // already recorded: made in NvnSubmit, not on the threads
     std::atomic<uint64_t> translated_live{0}, translated_live_ns{0};  // traducciones (no de la caché) en NvnSubmit
     std::atomic<uint64_t> prefetched{0}, prefetch_ns{0};             // las del hilo de la precarga

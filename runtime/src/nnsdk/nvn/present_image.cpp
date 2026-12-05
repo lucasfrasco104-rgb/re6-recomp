@@ -1,7 +1,6 @@
 #include "nnsdk/nvn/present_image.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/fsr.h"
-#include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/picture_filter.h"
 #include "nnsdk/nvn/present_rotate.h"
 #include "nnsdk/nvn/resource_access.h"
@@ -84,24 +83,6 @@ PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr
         const VkClearColorValue black{};
         vkCmdClearColorImage(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &color);
         order_present_writes(cmd, target);
-    }
-    // B4 (2026-12-05): with a filter on, the picture used to go through the filter's own linear
-    // upscale and FSR never ran — at DR 0.50x the filter is always on (the white fix forces
-    // contrast +10), so the washed image never got EASU+RCAS (in the build #34 log FSR never
-    // even set up: no "fsr: listo", filters on from the start). Now the filter runs at the
-    // source's own size and FSR upscales it: filter -> EASU -> RCAS -> swapchain. If the chain
-    // can't be made, the old filter path below still runs.
-    if (filter_view && fsr_view && picture_filter::active()) {
-        if (VkImageView chained = picture_filter::record_chained(cmd, filter_view, size, crop.extent)) {
-            if (fsr::record(cmd, chained, size, crop.extent, target, format, out.extent, out.offset)) {
-                static bool logged = false;
-                if (!logged) {
-                    NVN_LOG("fsr: encadenado tras los filtros (EASU + RCAS) en vez del escalado lineal\n");
-                    logged = true;
-                }
-                return PicturePath::Fsr;
-            }
-        }
     }
     // The picture filters (PS1, colour) take the picture instead of FSR while one is on
     if (filter_view && picture_filter::active() &&

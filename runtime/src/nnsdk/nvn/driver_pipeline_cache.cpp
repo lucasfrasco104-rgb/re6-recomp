@@ -63,8 +63,7 @@ void DriverPipelineCache::load() {
         fseek(f, 0, SEEK_END);
         long size = ftell(f);
         fseek(f, 0, SEEK_SET);
-        if (size > 32 && size < (512l << 20)) {  // (2026-12-05: el tamaño no importa — 512 MB de techo,
-                                                  // antes 128 MB; una caché mayor que eso se descarta igual)
+        if (size > 32 && size < (128l << 20)) {
             data.resize(static_cast<size_t>(size));
             if (fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
         }
@@ -117,8 +116,8 @@ void DriverPipelineCache::save(uint64_t frame) {
     const uint64_t fresh = pipelines_created_ - pipelines_saved_;
     // Mali (2026-12-05, Mali-G57 MC2, 67 MB cache, 6 saves of 1.5-2.8 s in one session, SD 1.3-2.2 s each):
     // the driver read inside save() can stall NvnSubmit when a pipeline is created at the same time, so on
-    // Mali save at most every 10 min (2 min when >= 300 new pipelines), instead of 3 min / 30 s. Lo nuevo
-    // entre guardados se salva al salir (save_now_sync, desde pump): nada se pierde, solo es menos a menudo.
+    // Mali save at most every 10 min (2 min when >= 300 new pipelines), instead of 3 min / 30 s. The cache
+    // still saves on a clean exit via profile_frame; nothing is lost, it is just less often.
     const bool mali = vk() && vk()->props.vendorID == 0x13B5;
     const auto min_interval = std::chrono::seconds(mali ? (fresh >= 300 ? 120 : 600) : (fresh >= 300 ? 30 : 180));
     if (!quick && now - pipelines_saved_at_ < min_interval) return;
@@ -158,46 +157,6 @@ void DriverPipelineCache::save(uint64_t frame) {
         if (written) pipelines_saved_ = snapshot;
         cache_saving_ = false;
     }).detach();
-}
-
-// Al salir (android_main.cpp, pump, antes de _exit): la última oportunidad de guardar lo nuevo —
-// el guardado periódico es cada 10 min en Mali y, si el jugador cierra a los 5 min del último,
-// lo de esa sesión se perdería y la próxima volvería a compilar esos pipelines. Síncrono y con el
-// mismo fichero temporal + rename de write_file_paced (un corte deja el de antes entero). Si hay un
-// guardado en segundo plano en marcha, se le espera hasta 5 s y se guarda lo que quede; si no hay
-// nada nuevo, no se toca la SD. La lectura de la caché usa el mismo cerrojo compartido que el hilo
-// de guardado: el driver la sincroniza mientras el ejecutor crea pipelines.
-void DriverPipelineCache::save_now_sync() {
-    if (!pipeline_cache_ || !vk()) return;
-    if (const uint64_t warm = warm_new_.exchange(0)) {  // mezcladas desde la caché del precalentado
-        pipelines_created_ += warm;
-    }
-    for (int k = 0; k < 100 && cache_saving_.load(std::memory_order_relaxed); ++k)
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    const uint64_t created = pipelines_created_;
-    if (created == pipelines_saved_) {
-        NVN_LOG("caché de pipelines al salir: nada nuevo que guardar\n");
-        return;
-    }
-    const uint64_t fresh = created - pipelines_saved_;
-    const VkDevice device = vk()->device;
-    const VkPipelineCache cache = pipeline_cache_;
-    std::vector<uint8_t> data;
-    {
-        std::shared_lock cache_lock(pipeline_cache_lock_);  // no mientras el precalentado mezcla la suya
-        cache_reading_ = true;
-        size_t size = 0;
-        if (vkGetPipelineCacheData(device, cache, &size, nullptr) == VK_SUCCESS && size) {
-            data.resize(size);
-            if (vkGetPipelineCacheData(device, cache, &size, data.data()) != VK_SUCCESS) data.clear();
-            data.resize(std::min(size, data.size()));
-        }
-        cache_reading_ = false;
-    }
-    const bool written = !data.empty() && write_file_paced(pipeline_cache_path(), data.data(), data.size());
-    if (written) pipelines_saved_ = created;
-    NVN_LOG("caché de pipelines %s al salir: %zu KB (%llu nuevas)\n", written ? "guardada" : "SIN guardar",
-            data.size() >> 10, static_cast<unsigned long long>(fresh));
 }
 
 void DriverPipelineCache::merge(VkPipelineCache source, uint64_t created) {

@@ -935,12 +935,6 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
         new SettingsMenu(this, controls).show();
     }
 
-    // The touch menu (gear) button, hidden while the settings dialog is open: SettingsMenu.show()
-    // hides it and its dismiss listener shows it again — it drew over the top of the panel.
-    public void setTouchMenuButtonHidden(boolean hidden) {
-        if (pad != null) pad.setMenuOpen(hidden);
-    }
-
     @Override
     public void editDone() {
         controls.saveNow();

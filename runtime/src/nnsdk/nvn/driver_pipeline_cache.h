@@ -13,9 +13,6 @@ class DriverPipelineCache {
 public:
     void load();
     void save(uint64_t frame);
-    // Al salir (android_main.cpp, pump): guarda lo nuevo ahora, en vez de esperar al próximo
-    // guardado periódico. Síncrono: el proceso se acaba aquí.
-    void save_now_sync();
     void merge(VkPipelineCache source, uint64_t created);
     std::vector<uint8_t> take_warm_data() { return std::move(warm_cache_data_); }
     void note_prefetch() { ++warm_new_; }

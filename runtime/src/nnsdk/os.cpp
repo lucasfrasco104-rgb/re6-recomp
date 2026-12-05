@@ -535,8 +535,7 @@ Result allocate_tls_slot(TlsSlot* slot, TlsDestructor destructor, bool sdk) {
 struct CpuMasks {
     cpu_set_t big, all;
     bool usable = false;  // hay núcleos de al menos dos frecuencias máximas
-    bool executor_only = false;  // big son los dos núcleos más rápidos: solo para NvnSubmit (los demás hilos
-                                 // críticos quedan donde los ponga Android)
+    bool executor_only = false;  // big is the two fastest of a chip with no small cores: for NvnSubmit alone
     bool on() const { return usable || executor_only; }
 };
 
@@ -568,22 +567,25 @@ const CpuMasks& cpu_masks() {
         for (int cpu = 0; cpu < n; cpu++)
             if (freq[cpu] && freq[cpu] > lowest) CPU_SET(cpu, &m.big);
         // Con menos de 3 rápidos (los 2+6 de muchos MediaTek: Helio G99, Dimensity 700…) los tres hilos críticos y lo que
-        // heredan se pisaban en dos núcleos: mejor que el planificador los reparta (usable sigue en false).
+        // heredan se pisaban en dos núcleos: mejor que el planificador los reparta.
         m.usable = CPU_COUNT(&m.big) >= 3;
-        if (CPU_COUNT(&m.big) == 2) {
-            // (2026-12-05, Mali-G57 num 2+6: el log mostró "menos de 3 rápidos: no se usa" y NvnSubmit
-            // "sin máscara" — el ejecutor, el cuello de botella (22-34 ms/frame), flotaba por los 6 núcleos
-            // lentos. Sujetar los TRES hilos críticos a 2 núcleos sí los apelotona, pero executor_only
-            // sujeta SOLO a NvnSubmit, y executor_load le devuelve los núcleos cuando el ejecutor va ligero
-            // (en el Y700, 7,9 ms contra 12,5 ms con el ejecutor en los dos más rápidos). Por eso, con 2
-            // rápidos, NvnSubmit solo va a ellos; los demás hilos quedan como los ponga Android. Antes esto
-            // solo se hacía en chips sin núcleos pequeños (todos con al menos la mitad de la capacidad del
-            // más rápido); ahora también en 2+6. <datos>/no_affinity lo apaga; <datos>/pin_always lo deja fijo.)
-            m.executor_only = true;
+        if (CPU_COUNT(&m.big) == 2) {  // no small cores: every core at least half the fastest one's capacity
+            long least = LONG_MAX, most = 0;
+            for (int cpu = 0; cpu < n; cpu++) {
+                char path[80];
+                long capacity = 0;
+                snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", cpu);
+                if (FILE* f = fopen(path, "r")) {
+                    if (fscanf(f, "%ld", &capacity) != 1) capacity = 0;
+                    fclose(f);
+                }
+                least = std::min(least, capacity), most = std::max(most, capacity);
+            }
+            m.executor_only = least > 0 && least * 2 >= most;
         }
         printf("[nnsdk] afinidad: núcleos grandes %#llx de %#llx%s\n", static_cast<unsigned long long>(mask_bits(m.big)),
                static_cast<unsigned long long>(mask_bits(m.all)),
-               m.usable ? "" : m.executor_only ? " (two fastest: NvnSubmit alone)"
+               m.usable ? "" : m.executor_only ? " (two fastest, no small cores: NvnSubmit alone)"
                           : CPU_COUNT(&m.big) ? " (menos de 3 rápidos: no se usa)" : " (todos iguales o sin datos: no se usa)");
         return m;
     }();

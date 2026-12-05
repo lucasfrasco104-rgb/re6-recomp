@@ -33,7 +33,6 @@
 #include <cstring>
 
 #include "nnsdk/host.h"
-#include "nnsdk/ini.h"
 #include "nnsdk/re6_version.h"
 #include "nnsdk/runtime.h"
 #include "nnsdk/nvn/flags.h"
@@ -314,24 +313,6 @@ void apply_re6_display(const NnsdkHost& host) {
     else if (NVN_FLAG("resolution_900")) bw = 1600, bh = 900;
     else if (NVN_FLAG("resolution_540")) bw = 960, bh = 540;  // weak phones (the HUD is drawn at it too: softer text)
     else if (NVN_FLAG("resolution_360")) bw = 640, bh = 360;  // the weakest (Low-end mode's Toaster: frame rate over looks)
-    // Where the base resolution came from (2026-12-05: the Equilibrado Mali profile forced 360p over
-    // the player's explicit 540p choice, so it never stuck — the profile no longer touches the
-    // resolution, and an explicit pick turns the low-end preset off. This names the switch that
-    // decided the size and the preset/profile in force, so the next log proves the fix: a 540p boot
-    // with low_end off and opt_profile mali is the fix working.)
-    const char* res_from = "the game's own 720p";
-    if (NVN_FLAG("resolution_1080")) res_from = "resolution_1080";
-    else if (NVN_FLAG("resolution_900")) res_from = "resolution_900";
-    else if (NVN_FLAG("resolution_540")) res_from = "resolution_540";
-    else if (NVN_FLAG("resolution_360")) res_from = "resolution_360";
-    const nnsdk::ini::Values ini_values = nnsdk::ini::read();
-    auto ini_at = [&ini_values](const char* key) -> const char* {
-        const auto it = ini_values.find(key);
-        return it == ini_values.end() ? "-" : it->second.c_str();
-    };
-    char provenance[192];
-    std::snprintf(provenance, sizeof provenance, ", from %s; low_end=%s, opt_profile=%s",
-                  res_from, ini_at("low_end"), ini_at("opt_profile"));
     // Fullscreen fit: both sizes in the screen's shape, and the cameras with them.
     float aspect = 16.0f / 9.0f, screen = aspect;
     int32_t sw = 0, sh = 0;
@@ -356,7 +337,7 @@ void apply_re6_display(const NnsdkHost& host) {
         fit(bw, bh, aspect, &hw, &hh);
     }
     if (!fit_screen && bw == 1280) {
-        printf("[re6] the game's own sizes: 1920x1080 docked, 1280x720 handheld%s\n", provenance);
+        printf("[re6] the game's own sizes: 1920x1080 docked, 1280x720 handheld\n");
         return;
     }
     auto* main = const_cast<uint8_t*>(host.main_base);
@@ -381,7 +362,7 @@ void apply_re6_display(const NnsdkHost& host) {
         camera = patch_camera_aspect(host, *ver, float(hw) / float(hh));
         printf("[re6] cutscenes centred: %s\n", patch_cinema_viewport(host, *ver) ? "yes" : "no");
     }
-    printf("[re6] sizes: docked %ux%u, handheld %ux%u (base %up%s)%s\n", dw, dh, hw, hh, bh, provenance,
+    printf("[re6] sizes: docked %ux%u, handheld %ux%u (base %up)%s\n", dw, dh, hw, hh, bh,
            fit_screen ? (camera ? ", fullscreen fit with the cameras at the picture's shape"
                                : ", fullscreen fit but the cameras at 16:9 (stretched)")
                       : "");

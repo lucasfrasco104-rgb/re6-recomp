@@ -263,13 +263,10 @@ bool create(VkContext& c, bool system_driver) {
                 (f & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ? "coherent " : "",
                 (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? "cached" : "");
     }
-    // A6 (2026-12-05): también se registra si el driver ofrece estadísticas de pipeline
-    // (fragmentShaderInvocations, la forma de la GPU de medir el overdraw): el stock de Mali no se
-    // espera que lo ofrezca, y la estimación de overdraw se hace en la CPU (ver overdraw_note).
-    NVN_LOG("features: ASTC %d, BC %d, ETC2 %d, geometry %d, tess %d, anisotropía %d, escrituras en vértice %d y fragmento %d, estadísticas de pipeline %d\n",
+    NVN_LOG("features: ASTC %d, BC %d, ETC2 %d, geometry %d, tess %d, anisotropía %d, escrituras en vértice %d y fragmento %d\n",
             features.textureCompressionASTC_LDR, features.textureCompressionBC, features.textureCompressionETC2,
             features.geometryShader, features.tessellationShader, features.samplerAnisotropy,
-            features.vertexPipelineStoresAndAtomics, features.fragmentStoresAndAtomics, features.pipelineStatisticsQuery);
+            features.vertexPipelineStoresAndAtomics, features.fragmentStoresAndAtomics);
     // Qualcomm's own driver (not Turnip, which some builds name like it: by the driver's id when it tells us). Its
     // extended and vertex input dynamic state draw meshes wrong: RE6 on an Odin 2's Adreno 740 (driver 0x802a4000,
     // 2026-11-26) had stretched black triangles everywhere and glowing patches, gone with both off. So there they stay
@@ -395,11 +392,8 @@ bool create(VkContext& c, bool system_driver) {
         draw_parameters.pNext = const_cast<void*>(dci.pNext);
         if (draw_parameters.shaderDrawParameters) dci.pNext = &draw_parameters;
     }
-    // (2026-12-05, M2) multi_draw_indirect también se registra: el driver stock de Mali lo marca como no soportado
-    // (FauxVkDB: unsupported en todas las revisiones r34-r49, maxDrawIndirectCount 1), y por eso los multi-draw se
-    // explotan en una llamada vkCmdDraw* por sub-draw (executor.cpp). Sin esta línea el log no dice qué camino corre.
-    NVN_LOG("shaderDrawParameters: %s, draw_indirect_count: %s, multi_draw_indirect: %s\n", draw_parameters.shaderDrawParameters ? "sí" : "no",
-            draw_indirect_count ? "sí" : "no", c.multi_draw_indirect ? "sí" : "no");
+    NVN_LOG("shaderDrawParameters: %s, draw_indirect_count: %s\n", draw_parameters.shaderDrawParameters ? "sí" : "no",
+            draw_indirect_count ? "sí" : "no");
     // Punteros variables a storage buffers (los bucles CAS de Eden que sí se llaman: un puntero como parámetro). Antes no
     // se activaban y los shaders que declaran la capacidad no eran válidos; el driver de Qualcomm los rechazaba.
     VkPhysicalDeviceVariablePointersFeatures variable_pointers{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES};

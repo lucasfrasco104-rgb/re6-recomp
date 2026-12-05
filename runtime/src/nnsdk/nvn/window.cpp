@@ -27,7 +27,6 @@
 #include "nnsdk/nvn/picture_filter.h"
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/present_rotate.h"
-#include "nnsdk/movie.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/present_probe.h"
 #include "nnsdk/nvn/nvn.h"
@@ -202,7 +201,6 @@ void destroy_swapchain(nvn::Window& w) {
     }
     w.images.clear();
     nvn::present_rotate::forget_targets();
-    nvn::hud::forget_blend_targets();
     if (w.swapchain) vkDestroySwapchainKHR(c->device, w.swapchain, nullptr);
     if (w.surface) vkDestroySurfaceKHR(c->instance, w.surface, nullptr);
     w.swapchain = VK_NULL_HANDLE;
@@ -646,9 +644,6 @@ void log_pace(const nvn::Window& w) {
     const uint64_t run = take(d.run_ns), run_max = take(d.run_max_ns), wait = take(d.wait_ns);
     const uint64_t live = take(d.pipelines_live), live_ns = take(d.pipelines_live_ns);
     const uint64_t async = take(d.pipelines_async), skipped = take(d.draws_skipped);
-    const uint64_t draws = take(d.draws);  // (2026-12-05) draws por frame: el dato que faltaba para evaluar la oclusión
-    const uint64_t multi_exploded = take(d.multi_exploded);  // (2026-12-05, M2) llamadas vkCmdDraw* de multi-draws explotados por frame
-    const uint64_t occluded = take(d.occlusion_culled);  // (2026-12-05, M1) draws saltados por la oclusión por frame
     const uint64_t pipeline_wait = take(d.pipeline_wait_ns);
     const uint64_t known = take(d.pipelines_known), known_ns = take(d.pipelines_known_ns);
     const uint64_t translated = take(d.translated_live), translated_ns = take(d.translated_live_ns);
@@ -668,18 +663,14 @@ void log_pace(const nvn::Window& w) {
             ? nvn::dynres_level() / 100.0 : static_cast<double>(kRates[g_dynres.level]);
         NVN_LOG("ritmo: %.1f fps, %llu frames de más de 40 ms (el peor %.0f ms), intervalo %d, resolución x%.3f (%llu cambios); "
                 "GPU del juego %.1f ms (peor "
-                "%.1f), GPU working %.1f ms/frame; ejecutor %.1f ms/frame (peor %.1f, %.1f esperando a la GPU), %llu draws/frame (%llu llamadas de multi-draw explotadas, %llu ocluidos/frame); pipelines en NvnSubmit %llu (%.0f ms), "
+                "%.1f), GPU working %.1f ms/frame; ejecutor %.1f ms/frame (peor %.1f, %.1f esperando a la GPU); pipelines en NvnSubmit %llu (%.0f ms), "
                 "en segundo plano %llu (%.1f ms esperando pipelines), %llu draws omitidos por traducción, registradas %llu (%.0f ms); traducciones en NvnSubmit %llu (%.0f ms), precargadas %llu "
                 "(%.0f ms)\n",
                 frames / secs, static_cast<unsigned long long>(slow), worst_ns / 1e6, w.present_interval, shown_rate,
                 static_cast<unsigned long long>(std::exchange(g_dynres.changes, 0)),
                 gpu_frames ? gpu_sum / 1e6 / gpu_frames : 0.0, gpu_max / 1e6, gpu_busy / 1e6 / std::max<uint64_t>(frames, 1),
                 run / 1e6 / std::max<uint64_t>(frames, 1),
-                run_max / 1e6, wait / 1e6 / std::max<uint64_t>(frames, 1),
-                static_cast<unsigned long long>(draws / std::max<uint64_t>(frames, 1)),
-                static_cast<unsigned long long>(multi_exploded / std::max<uint64_t>(frames, 1)),
-                static_cast<unsigned long long>(occluded / std::max<uint64_t>(frames, 1)),
-                static_cast<unsigned long long>(live), live_ns / 1e6,
+                run_max / 1e6, wait / 1e6 / std::max<uint64_t>(frames, 1), static_cast<unsigned long long>(live), live_ns / 1e6,
                 static_cast<unsigned long long>(async), pipeline_wait / 1e6, static_cast<unsigned long long>(skipped),
                 static_cast<unsigned long long>(known), known_ns / 1e6, static_cast<unsigned long long>(translated), translated_ns / 1e6, static_cast<unsigned long long>(prefetched),
                 prefetch_ns / 1e6);
@@ -917,22 +908,7 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     if (t && t->cleared) memcpy(color.float32, t->clear_color, sizeof color.float32);
     // Lo que el juego dibujó en la textura de la ventana, escalado a la pantalla; si aún no hay
     // imagen (no se ha dibujado nada), su último color de borrado.
-    // (2026-12-05) Movie zoom: the game draws movies fullscreen in the 1280x720 output, but
-    // w.crop is the 3D scene's region at the origin (960x540, or 640x360 at 360p) — presenting
-    // only that crops the video to its top-left corner and stretches it (1.33x zoom on the
-    // logo). While a movie plays, present the whole output instead; the 3D scene is
-    // unaffected (no movie => the game's crop, as before).
-    static bool movie_crop = false;
-    const bool movie = t && ::movie::video_playing();
-    if (movie != movie_crop) {
-        movie_crop = movie;
-        NVN_LOG("present: película %s\n",
-                movie ? "a pantalla completa (recorte = salida entera)" : "terminada (recorte de la escena otra vez)");
-    }
-    const VkRect2D full =
-        t ? VkRect2D{{0, 0}, {uint32_t(t->desc.width), uint32_t(t->desc.height)}} : VkRect2D{};
-    const auto crop = t ? picture_crop({uint32_t(t->desc.width), uint32_t(t->desc.height)}, movie ? full : w.crop)
-                        : VkRect2D{};
+    const auto crop = t ? picture_crop({uint32_t(t->desc.width), uint32_t(t->desc.height)}, w.crop) : VkRect2D{};
     const auto path = t ? blit_to_swapchain(*t, crop, target.image, w.format, w.extent, slot.cmd) : PicturePath::Clear;
     if (path == PicturePath::Clear) {
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -1076,18 +1052,6 @@ void nvn::present(Window& w, int index) {
         // Con frames de más de 20 ms se despierta 2 ms antes (FIFO pone el resto). A 60, en `next`: un frame de menos de
         // 16,7 ms le cuenta al juego como uno entero y lo aceleraría un poco.
         const auto early = std::chrono::milliseconds(period_ns > 20'000'000 ? 2 : 0);
-        // VSync (vsync.cpp, Choreographer): acerca `next` a la rejilla del vsync del display. El ritmo
-        // se acumula periodo a periodo y se descoloca del vsync real; el present caía a veces un vsync
-        // tarde. El ajuste es como mucho medio vsync y no cambia la cadencia (33,3 ms a 30 fps siguen
-        // siendo cada dos vsyncs a 60 Hz). Sin medida del vsync, nada cambia.
-        if (const int64_t vp = nvn::vsync_period_ns(); vp > 0) {
-            const int64_t last = nvn::vsync_last_ns();
-            const int64_t target = next.time_since_epoch().count();
-            if (last > 0 && target >= last) {
-                const int64_t snapped = last + ((target - last + vp / 2) / vp) * vp;
-                next = clock::time_point(std::chrono::nanoseconds(snapped));
-            }
-        }
         auto now = clock::now();
         if (now < next - early) {
             WaitTimer timer{g_show_waits.pacing};
