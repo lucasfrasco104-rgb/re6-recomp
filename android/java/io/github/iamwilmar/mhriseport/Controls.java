@@ -47,26 +47,29 @@ final class Controls {
     // RE6's layout (the default): the left thumb on a floating stick in the lower left, the d-pad (items, weapons, menus)
     // above it; the right thumb on aim (ZL: a tap keeps the gun up, press and drag aims) and fire (ZR: drag to follow the
     // target), with quick shot (ZL + ZR) by them and the face buttons around the right edge. The middle of the right half
-    // is left empty: dragging there turns the camera (the right stick).
+    // is left empty: dragging there turns the camera (the right stick). 2026-12-05: ZL, B and A sat on the game's
+    // bottom-right HUD (health, ammo) in 21:9 — the screenshot shows ZL and B covering it — so the cluster moved up:
+    // ZL 0.73 -> 0.60, B 0.74 -> 0.60, A 0.90 -> 0.76, AIM 0.73 -> 0.60, R3 0.92 -> 0.84. A saved custom layout is
+    // untouched: this only changes the defaults for a fresh install.
     static final float[][] HOME = {
         {0.15f, 0.68f, 0.92f}, // LSTICK (floating: where the left thumb lands)
         {0.62f, 0.62f, 1}, // RSTICK (hidden: camera swipe)
         {0.10f, 0.30f, 0.72f}, // DPAD
-        {0.875f, 0.90f, 1}, // A  partner action
-        {0.955f, 0.74f, 1}, // B  solo action (dash, quick turn, dodge)
+        {0.88f, 0.76f, 1}, // A  partner action
+        {0.955f, 0.60f, 1}, // B  solo action (dash, quick turn, dodge)
         {0.875f, 0.21f, 1}, // X  item slot
         {0.955f, 0.33f, 1}, // Y  reload / pick up
         {0.17f, 0.07f, 1}, // L  route guide
         {0.84f, 0.07f, 1}, // R  herb tablet
-        {0.745f, 0.73f, 1.5f}, // ZL aim / cover
+        {0.72f, 0.60f, 1.5f}, // ZL aim / cover
         {0.88f, 0.52f, 1.5f}, // ZR fire (aiming) / melee
         {0.40f, 0.06f, 1}, // MINUS gadget menu
         {0.60f, 0.06f, 1}, // PLUS pause
         {0.045f, 0.70f, 1}, // L3 (hidden: RE6 doesn't use it)
-        {0.64f, 0.92f, 1.2f}, // R3 shoulder swap
+        {0.62f, 0.84f, 1.2f}, // R3 shoulder swap
         {0.50f, 0.06f, 1}, // MENU
         {0.33f, 0.06f, 1}, // MOD
-        {0.655f, 0.73f, 0.85f}, // AIM the aim assist on / off, left of ZL
+        {0.63f, 0.60f, 0.85f}, // AIM the aim assist on / off, left of ZL
         {0.76f, 0.40f, 0.9f}, // COMBO1 quick shot (ZL + ZR)
         {0.69f, 0.56f, 1}, // COMBO2
         {0.62f, 0.36f, 1}, // COMBO3
