@@ -923,7 +923,7 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     // logo). While a movie plays, present the whole output instead; the 3D scene is
     // unaffected (no movie => the game's crop, as before).
     static bool movie_crop = false;
-    const bool movie = t && nnsdk::movie::video_playing();
+    const bool movie = t && ::movie::video_playing();
     if (movie != movie_crop) {
         movie_crop = movie;
         NVN_LOG("present: película %s\n",

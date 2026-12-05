@@ -623,8 +623,11 @@ static std::atomic<int> g_decoder_ids{0};
 // Only video decoders count (audio ones have video == false). This is separate from
 // g_live, which only ever holds hardware decoders — the logo video decodes by software
 // (FFmpeg) and never enters it. The counter and video_playing() live in movie.h (inline,
-// one instance program-wide); the out-of-line definition used to be here and failed to
-// link in build #53 ("undefined symbol: nnsdk::movie::video_playing()").
+// one instance program-wide, top-level ::movie — NOT nnsdk::movie: this file closes
+// `namespace nnsdk` right after the game_to_host_path declaration above, so everything
+// below is ::movie. The out-of-line definition used to be here and failed to link in
+// builds #53/#54 ("undefined symbol: nnsdk::movie::video_playing()") because window.cpp
+// called nnsdk::movie::video_playing() while this file defined ::movie::video_playing().
 
 Decoder::Decoder(DecoderType, DecoderOutputFormat, DecoderMode, int) : impl_(new Impl) {
     impl_->id = ++g_decoder_ids;
