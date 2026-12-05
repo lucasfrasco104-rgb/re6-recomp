@@ -362,6 +362,9 @@ struct Decoder::Impl {
     std::atomic<bool> closing{false};
     std::atomic<int> in_use{0};
     std::atomic<int> callbacks{0};
+    // (2026-12-05) Movie zoom fix: set while this decoder counts as "playing" in
+    // g_video_playing, so the present can tell a fullscreen movie from the 3D scene.
+    std::atomic<bool> playing_counted{false};
     struct Use {
         Impl* d;
         bool ok;
@@ -612,6 +615,16 @@ static std::vector<Decoder::Impl*> g_live;
 
 static std::atomic<int> g_decoder_ids{0};
 
+// Video decoders currently playing (Start called, not yet Stop/destroyed/re-configured):
+// the present shows the whole 1280x720 output while one plays (2026-12-05, movie zoom
+// fix — the game draws movies fullscreen in the output, but the window crop is the 3D
+// scene's 960x540 region, so the video was cropped to its top-left corner and stretched).
+// Only video decoders count (audio ones have video == false). This is separate from
+// g_live, which only ever holds hardware decoders — the logo video decodes by software
+// (FFmpeg) and never enters it.
+static std::atomic<int> g_video_playing{0};
+bool video_playing() { return g_video_playing.load(std::memory_order_relaxed) > 0; }
+
 Decoder::Decoder(DecoderType, DecoderOutputFormat, DecoderMode, int) : impl_(new Impl) {
     impl_->id = ++g_decoder_ids;
     std::lock_guard live(g_live_m);
@@ -635,6 +648,10 @@ Decoder::~Decoder() {
     {
         std::lock_guard live(g_live_m);
         g_live.erase(std::remove(g_live.begin(), g_live.end(), impl_), g_live.end());
+        // Last chance to drop out of the playing count (Stop is not always called first —
+        // the logo decoder is destroyed right after being skipped).
+        if (impl_->playing_counted.exchange(false, std::memory_order_relaxed))
+            g_video_playing.fetch_sub(1, std::memory_order_relaxed);
         printf("[movie] decoder #%d destruido: %d frames, %d entradas, %d entradas libres, fin %d, parado %d\n", impl_->id,
                impl_->decoded, impl_->sent, impl_->input_callbacks, impl_->eos_out, impl_->stopped);
     }
@@ -669,6 +686,10 @@ Status Decoder::RegisterClientEvents(DecoderEvents* events) {
 Status Decoder::Configure(MediaData* format) {
     Impl::Use use(impl_);
     if (!use.ok) return kError;
+    // Re-configuring ends the previous stream (Start failed and the game retries, or the
+    // decoder is reused after Stop): not playing until the next Start.
+    if (impl_->playing_counted.exchange(false, std::memory_order_relaxed))
+        g_video_playing.fetch_sub(1, std::memory_order_relaxed);
     const char* mime = nullptr;
     if (!format->FindString("mime", &mime)) return kError;
     std::string type = mime;
@@ -787,6 +808,10 @@ Status Decoder::GetOutputFormat(MediaData* out) {
 Status Decoder::Start() {
     Impl::Use use(impl_);
     if (!use.ok) return kError;
+    // The movie plays from here until Stop/destruction (or a re-Configure): the present
+    // shows the whole output while this is up. Only video decoders count.
+    if (impl_->video && !impl_->playing_counted.exchange(true, std::memory_order_relaxed))
+        g_video_playing.fetch_add(1, std::memory_order_relaxed);
     if (impl_->sw) {
         std::lock_guard lock(impl_->m);
         impl_->sw_give_inputs();
@@ -800,6 +825,8 @@ Status Decoder::Start() {
 Status Decoder::Stop() {
     Impl::Use use(impl_);
     if (!use.ok) return kError;
+    if (impl_->playing_counted.exchange(false, std::memory_order_relaxed))
+        g_video_playing.fetch_sub(1, std::memory_order_relaxed);
     printf("[movie] decoder #%d: Stop (frames %d)\n", impl_->id, impl_->decoded);
     if (impl_->codec && !impl_->stopped) AMediaCodec_stop(impl_->codec);
     impl_->stopped = impl_->codec != nullptr;  // (a stopped codec needs Configure again, which clears it)
