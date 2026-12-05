@@ -5,6 +5,10 @@
 namespace nvn {
 struct Texture;
 
+// De un z/w leído (0 en el near, 1 en el far) a la distancia a lo largo de la vista, con la a y la b de la
+// proyección (z/w = a + b/w): 0 si no hay nada dibujado ahí o está detrás de la cámara. (sight_probe.cpp)
+float sight_depth_to_distance(float d, float a, float b);
+
 // The compute pipeline that reads the depths (shaders/sight_depth.comp): made the first time it is asked for; null if
 // it can't be made. Its set: 0 the depth texture (a combined image sampler), 1 the probe's buffer (a storage buffer).
 struct SightReader {
@@ -35,5 +39,11 @@ struct SightProbe {
     // false: nothing to read (nobody asks, or no buffer)
     bool fill(const Texture& depth, const float matrix[16]);
     void collect();
+    // Oclusión (M1, 2026-12-05): lo mismo que fill(), pero una rejilla regular sobre toda la imagen (grid_x por
+    // grid_y puntos, en los slots 0..grid_x*grid_y-1) en vez de los puntos del aim assist. No pide sight: se
+    // muestrea siempre que la escena tenga profundidad, para decidir en el frame siguiente qué draws están
+    // detrás de una pared. grid_value() lee el z/w de un slot, una vez la GPU ha corrido el dispatch.
+    bool fill_grid(const Texture& depth, const float matrix[16], int grid_x, int grid_y);
+    float grid_value(int slot) const;
 };
 }  // namespace nvn

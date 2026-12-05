@@ -392,8 +392,11 @@ bool create(VkContext& c, bool system_driver) {
         draw_parameters.pNext = const_cast<void*>(dci.pNext);
         if (draw_parameters.shaderDrawParameters) dci.pNext = &draw_parameters;
     }
-    NVN_LOG("shaderDrawParameters: %s, draw_indirect_count: %s\n", draw_parameters.shaderDrawParameters ? "sí" : "no",
-            draw_indirect_count ? "sí" : "no");
+    // (2026-12-05, M2) multi_draw_indirect también se registra: el driver stock de Mali lo marca como no soportado
+    // (FauxVkDB: unsupported en todas las revisiones r34-r49, maxDrawIndirectCount 1), y por eso los multi-draw se
+    // explotan en una llamada vkCmdDraw* por sub-draw (executor.cpp). Sin esta línea el log no dice qué camino corre.
+    NVN_LOG("shaderDrawParameters: %s, draw_indirect_count: %s, multi_draw_indirect: %s\n", draw_parameters.shaderDrawParameters ? "sí" : "no",
+            draw_indirect_count ? "sí" : "no", c.multi_draw_indirect ? "sí" : "no");
     // Punteros variables a storage buffers (los bucles CAS de Eden que sí se llaman: un puntero como parámetro). Antes no
     // se activaban y los shaders que declaran la capacidad no eran válidos; el driver de Qualcomm los rechazaba.
     VkPhysicalDeviceVariablePointersFeatures variable_pointers{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES};
