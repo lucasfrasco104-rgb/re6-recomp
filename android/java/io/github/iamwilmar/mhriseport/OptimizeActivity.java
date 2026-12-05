@@ -7,6 +7,9 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -37,6 +40,7 @@ import java.util.function.Supplier;
 // The switches are written the way the settings menu writes them (Ini.setOn: on is a "name = 1" line, off removes the line and
 // the old empty file). SetupActivity opens it as the last step before the game; with "manual" it was opened from the start
 // screen's button and the main button just goes back.
+// Its text is English, Chinese or Portuguese (Pt: the language picked in the pickers, or the phone's).
 public final class OptimizeActivity extends Activity {
 
     static final String PREFS = "optimize", HIDE = "hide_screen";
@@ -55,7 +59,7 @@ public final class OptimizeActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         chinese = SettingsMenu.usesChinese(this);
-        portuguese = !chinese && "pt".equals(Locale.getDefault().getLanguage());
+        portuguese = !chinese && Pt.on(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         manual = getIntent().getBooleanExtra("manual", false);
         data = readData();
@@ -135,6 +139,12 @@ public final class OptimizeActivity extends Activity {
         report.setTypeface(Typeface.MONOSPACE);
         report.setPadding(0, dp(6), 0, dp(6));
         left.addView(report);
+        View line = new View(this);
+        line.setBackgroundColor(EDGE);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1);
+        llp.topMargin = dp(4);
+        llp.bottomMargin = dp(8);
+        left.addView(line, llp);
         TextView notes = text(tr(
                 "Original: no shadows, fast textures, no GPU read-back, 60 fps mode; the rest back to the defaults. In the logs, textures as ASTC froze the game for seconds and the CPU clock boost overheated the phone.\n\n"
                         + "Shadows: they draw the scene twice, so they cost both the GPU and the CPU (15-22 fps on this GPU).\n\n"
@@ -155,24 +165,28 @@ public final class OptimizeActivity extends Activity {
         left.addView(notes);
         body.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
-        // right: the actions
+        // right: the actions, in sections
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
         right.setPadding(dp(14), 0, 0, 0);
         body.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         if (data != null) {
+            heading(right, tr("PROFILE", "配置", "PERFIL"));
             side(right, tr("Original (recommended)", "原始（推荐）", "Original (recomendado)"), v ->
                     work(() -> doneMessage, this::original));
+            heading(right, tr("GRAPHICS", "画面", "GRÁFICOS"));
             side(right, tr("Shadows: on / off", "阴影：开 / 关", "Sombras: ligar / desligar"), v ->
                     work(() -> doneMessage, () -> flip("no_shadows", true, "Shadows", "阴影", "Sombras")));
             side(right, tr("FPS mode: 30 / 60", "帧率模式：30 / 60", "Modo de FPS: 30 / 60"), v ->
                     work(() -> doneMessage, () -> flip("60fps", false, "60 fps mode", "60 帧模式", "Modo 60 FPS")));
+            heading(right, tr("MAINTENANCE", "维护", "MANUTENÇÃO"));
             side(right, tr("Clear skipped pipelines", "清除跳过的管线列表", "Limpar pipelines ignorados"), v ->
                     work(tr("Skipped list cleared.", "已清除跳过列表。", "Lista de ignorados limpa."), () -> new File(data, "pipeline_skip.txt").delete()));
             side(right, tr("Clear shader cache", "清除着色器缓存", "Limpar cache de shaders"), v ->
                     work(tr("Shader cache cleared.", "已清除着色器缓存。", "Cache de shaders limpo."), () -> wipe(new File(data, "shaders"), false)));
         }
+        heading(right, tr("THIS SCREEN", "此界面", "ESTA TELA"));
         hideButton = side(right, "", v -> {
             prefs().edit().putBoolean(HIDE, !prefs().getBoolean(HIDE, false)).apply();
             hideLabel();
@@ -190,18 +204,18 @@ public final class OptimizeActivity extends Activity {
         buttons.setPadding(pad, 0, pad, dp(10));
         Button main = new Button(this);
         main.setAllCaps(false);
-        main.setText(manual ? tr("Back", "返回", "Voltar") : tr("Start game", "启动游戏", "Iniciar jogo"));
+        main.setText(manual ? tr("Back", "返回", "Voltar") : "▶  " + tr("Start game", "启动游戏", "Iniciar jogo"));
         main.setTextColor(GOLD);
-        main.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        main.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         main.setTypeface(Typeface.DEFAULT_BOLD);
         main.setBackground(states(BRONZE, LIT, 2, 6));
-        main.setPadding(dp(24), 0, dp(24), 0);
+        main.setPadding(dp(32), 0, dp(32), 0);
         main.setOnClickListener(v -> {
             if (busy) return;
             if (manual) finish();
             else launch();
         });
-        buttons.addView(main, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(46)));
+        buttons.addView(main, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(52)));
         whole.addView(buttons);
 
         whole.setOnApplyWindowInsetsListener((v, insets) -> {  // (the buttons stay above the system's bar)
@@ -227,21 +241,32 @@ public final class OptimizeActivity extends Activity {
             long shaders = size(new File(data, "shaders"));
             int skipped = countLines(new File(data, "pipeline_skip.txt"));
             Ini ini = new Ini(data);
-            String s = tr("mhr.ini", "mhr.ini", "mhr.ini") + "\n"
-                    + line(tr("Shadows", "阴影", "Sombras"), !ini.on("no_shadows"))
-                    + line(tr("60 fps mode", "60 帧模式", "Modo 60 FPS"), ini.on("60fps"))
-                    + line(tr("Fast textures", "快速纹理", "Texturas rápidas"), ini.on("fast_textures"))
-                    + line(tr("No GPU read-back", "不回读 GPU", "Sem leitura GPU"), ini.on("no_readback_copies"))
-                    + line(tr("Textures as ASTC", "ASTC 纹理", "Texturas ASTC"), ini.on("bc_astc"))
-                    + "\n"
-                    + tr("Skipped pipelines: ", "跳过的管线：", "Pipelines ignorados: ") + skipped + "\n"
-                    + tr("Shader cache: ", "着色器缓存：", "Cache de shaders: ") + human(shaders);
-            runOnUiThread(() -> report.setText(s));
+            boolean original = ini.on("no_shadows") && ini.on("60fps") && ini.on("fast_textures") && ini.on("no_readback_copies")
+                    && !ini.on("bc_astc") && !ini.on("no_af") && !ini.on("no_motion_blur") && !ini.on("no_lens_flare")
+                    && !ini.on("adpf_boost") && !ini.on("no_fsr") && !ini.on("no_async_shaders") && !ini.on("async_present");
+            SpannableStringBuilder b = new SpannableStringBuilder();
+            append(b, tr("Profile: ", "配置：", "Perfil: ") + (original ? tr("Original", "原始", "Original")
+                    : tr("custom", "自定义", "personalizado")) + "\n\n", GOLD);
+            check(b, tr("Shadows", "阴影", "Sombras"), !ini.on("no_shadows"));
+            check(b, tr("60 fps mode", "60 帧模式", "Modo 60 FPS"), ini.on("60fps"));
+            check(b, tr("Fast textures", "快速纹理", "Texturas rápidas"), ini.on("fast_textures"));
+            check(b, tr("No GPU read-back", "不回读 GPU", "Sem leitura GPU"), ini.on("no_readback_copies"));
+            check(b, tr("Textures as ASTC", "ASTC 纹理", "Texturas ASTC"), ini.on("bc_astc"));
+            append(b, "\n" + tr("Skipped pipelines: ", "跳过的管线：", "Pipelines ignorados: ") + skipped + "\n", CREAM);
+            append(b, tr("Shader cache: ", "着色器缓存：", "Cache de shaders: ") + human(shaders), CREAM);
+            runOnUiThread(() -> report.setText(b));
         }, "OptimizeScan").start();
     }
 
-    private String line(String label, boolean on) {
-        return (on ? "✓ " : "✗ ") + label + "\n";
+    private void append(SpannableStringBuilder b, String s, int color) {
+        int at = b.length();
+        b.append(s);
+        b.setSpan(new ForegroundColorSpan(color), at, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    // A switch's state: green and ticked when on, dim and crossed when off
+    private void check(SpannableStringBuilder b, String label, boolean on) {
+        append(b, (on ? "✓ " : "✗ ") + label + "\n", on ? GOOD : DIM);
     }
 
     private void work(String done, Runnable job) {
@@ -332,6 +357,13 @@ public final class OptimizeActivity extends Activity {
         status.setText(s);
         status.setTextColor(color);
         status.setVisibility(View.VISIBLE);
+    }
+
+    // A small gold heading over a group of buttons
+    private void heading(LinearLayout parent, String label) {
+        TextView t = text(label, 12, GOLD, true);
+        t.setPadding(dp(2), parent.getChildCount() == 0 ? 0 : dp(6), 0, dp(4));
+        parent.addView(t);
     }
 
     private Button side(LinearLayout parent, String label, View.OnClickListener click) {
