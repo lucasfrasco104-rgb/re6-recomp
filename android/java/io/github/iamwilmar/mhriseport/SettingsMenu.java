@@ -33,7 +33,8 @@ import java.util.function.IntSupplier;
 
 // Settings menu drawn over the game, in dark glass like the touch controls: see-through dark panels with a thin
 // accent outline, light text, and a "?" on each row that expands its help text. Opened from the gear button
-// of the touch controls. Tabs along the top, the selected tab's rows under them.
+// of the touch controls. A slim icon rail down the left edge (RE6-themed, ice blue) switches sections; the
+// menu opens on the Optimization page.
 // Control settings are saved and applied right away (GameActivity.refresh). Display, Graphics, Performance and Debug
 // are the game's switches: empty files in the game folder (runtime/src/nnsdk/nvn/flags.h) that the game checks once a
 // second. The ones only read at start-up say so in their help.
@@ -103,47 +104,72 @@ final class SettingsMenu {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         LinearLayout root = new LinearLayout(activity);
-        root.setOrientation(LinearLayout.VERTICAL);
+        root.setOrientation(LinearLayout.HORIZONTAL);
         root.setBackground(plate(PANEL, 2, 0));
 
-        // top bar: the title, where you are, and the X; under it the tabs, then a fine accent line
+        // The side rail (2026-12-05: RE6-themed, ice blue, approved by Eai): a slim vertical strip
+        // of round icon buttons hugging the left edge — one per section. Tapping one slides that
+        // section's rows in from the left; the game stays visible on the right of the window. Dark
+        // metal (ROW over PANEL) with an ice-blue divider; the active icon glows blue.
+        sections = new LinearLayout(activity);
+        sections.setOrientation(LinearLayout.VERTICAL);
+        sections.setGravity(Gravity.CENTER_HORIZONTAL);
+        sections.setPadding(dp(6), dp(10), dp(6), dp(10));
+        sections.setBackground(plate(ROW, 1, 0));
+        root.addView(sections, new LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.MATCH_PARENT));
+        View divider = new View(activity);
+        divider.setBackgroundColor(EDGE);
+        root.addView(divider, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // The content column: top bar, rows, foot — everything that used to fill the window
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        root.addView(content, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        // top bar: the title, where you are, and the X; under it a fine accent line
         LinearLayout top = new LinearLayout(activity);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(18), dp(10), dp(10), dp(4));
-        TextView title = text(tr("Settings", "设置"), 21, CREAM, true);
+        top.setPadding(dp(12), dp(8), dp(8), dp(4));
+        TextView title = text(tr("Settings", "设置"), 20, CREAM, true);
+        title.setLetterSpacing(0.12f);  // (stencil feel, like a RE6 case-file header)
         sub = text("", 15, DIM, false);
         TextView close = text("✕", 20, CREAM, false);
-        close.setPadding(dp(14), dp(4), dp(14), dp(4));
+        close.setPadding(dp(10), dp(3), dp(10), dp(3));
         close.setBackground(plate(ROW, 1, 16));
         close.setOnClickListener(v -> dialog.dismiss());
         top.addView(title);
         top.addView(sub, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         top.addView(close);
-        root.addView(top);
+        content.addView(top);
 
         folder = gameFolder(activity);
-        ini = new Ini(folder);
         gpu = GpuInfo.read(folder);
-        sections = new LinearLayout(activity);
-        sections.setOrientation(LinearLayout.HORIZONTAL);
-        sections.setPadding(dp(10), 0, dp(10), 0);
-        android.widget.HorizontalScrollView tabs = new android.widget.HorizontalScrollView(activity);
-        tabs.setHorizontalScrollBarEnabled(false);
-        tabs.addView(sections);
-        root.addView(tabs);
-        root.addView(rule(EDGE, 1));
+        // The optimization bundle on by default (2026-12-05): an old mhr.ini doesn't name the new
+        // switches, and absent means off — so the player ran with them off. One-time migration (see
+        // Ini.applyMaliDefaults); it runs BEFORE ini is created, because ini is final and can only
+        // be assigned once (a second assignment here broke the build: "variable ini might already
+        // have been assigned").
+        Ini.applyMaliDefaults(folder, gpu.known && gpu.vendor == 0x13B5);
+        ini = new Ini(folder);
+        content.addView(rule(EDGE, 1));
         list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(18), dp(6), dp(18), dp(12));
+        list.setPadding(dp(14), dp(4), dp(14), dp(10));
         scroll = new ScrollView(activity);
         scroll.addView(list);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        content.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         // The strip at the foot: what to know about the settings
-        root.addView(rule(EDGE, 1));
+        content.addView(rule(EDGE, 1));
         TextView foot = text(tr("Changes are saved at once · some need a restart (they say so) · long-press an empty spot "
                 + "to hide or show the touch controls", "设置即时保存 · 部分需重启生效（说明里会注明）· 长按画面空白处可隐藏 / 显示触屏按键"), 12, DIM, false);
-        foot.setPadding(dp(16), dp(6), dp(16), dp(8));
-        root.addView(foot);
+        foot.setPadding(dp(12), dp(5), dp(12), dp(6));
+        content.addView(foot);
+        // Open on the Optimization page (2026-12-05: the approved mockup shows it, not the generic
+        // Graphics & Audio rows). The rail still switches sections as before, and the page's Back
+        // row returns to the section's rows.
+        section = 1;
+        page = this::buildOptimization;
+        pageTitle = tr("Optimization", "优化");
         build();
 
         dialog.setContentView(root);
@@ -151,17 +177,28 @@ final class SettingsMenu {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             DisplayMetrics m = activity.getResources().getDisplayMetrics();
-            w.setLayout(Math.min(dp(940), (int) (m.widthPixels * 0.94f)), (int) (m.heightPixels * 0.92f));
+            // Narrow (2026-12-05: the approved mockup shows the panel at ~40% of the width, the game
+            // fully visible on the right — it was 94% and hid the game). At least 320 dp so the rows
+            // stay readable on small screens, at most 560 dp so it never eats the game on big ones:
+            // 1920 px wide -> 45% (864 px); 1280 px wide -> the 320 dp floor wins (640 px, 50%).
+            w.setLayout(Math.max(dp(320), Math.min(dp(560), (int) (m.widthPixels * 0.45f))), (int) (m.heightPixels * 0.90f));
         }
     }
 
-    void show() { dialog.show(); }
+    void show() {
+        // Hide the touch menu (gear) button while the settings are open (2026-12-05: it drew over
+        // the top of the panel); the dismiss listener brings it back on every close path (X, back,
+        // tap outside). Every path that shows this dialog goes through here.
+        activity.setTouchMenuButtonHidden(true);
+        dialog.setOnDismissListener(d -> activity.setTouchMenuButtonHidden(false));
+        dialog.show();
+    }
 
     private void changed() { activity.refresh(); }
 
     // ---- sections -------------------------------------------------------------------------------------------------------
 
-    // The tabs (the last, Credits & Licenses, quieter); a row with "›" opens a page one level down
+    // The rail (the last, Credits & Licenses, quieter); a row with "›" opens a page one level down
     private String[] sectionNames() {
         return new String[] {tr("Controls", "操作"), tr("Graphics & Audio", "画面与声音"), tr("Gameplay", "游戏"),
                 tr("Multiplayer", "联机"), tr("Mods & Cheats", "模组与金手指"), tr("System", "系统"),
@@ -181,6 +218,13 @@ final class SettingsMenu {
         }, false);
     }
 
+    // The rail icons, one per section, in the same order as sectionNames(): gamepad, picture,
+    // target, people, biohazard (Mods, like the mockup), gear, info. The symbols render in the
+    // system font; FE0E forces text presentation for the ones that would otherwise go colour.
+    // (These glyphs rendered on Eai's phone in the #57 build — do not swap them for untested ones.)
+    private static final String[] RAIL_ICONS = {"\uD83C\uDFAE", "\uD83D\uDDBC", "\uD83C\uDFAF",
+            "\uD83D\uDC65", "\u2623\uFE0E", "\u2699\uFE0E", "\u2139\uFE0E"};
+
     private void build() {
         String[] names = sectionNames();
         if (section < 0 || section >= names.length) section = 0;
@@ -189,25 +233,50 @@ final class SettingsMenu {
             final int k = i;
             boolean on = k == section;
             boolean credits = k == names.length - 1;
-            LinearLayout tab = new LinearLayout(activity);
-            tab.setOrientation(LinearLayout.VERTICAL);
-            tab.setGravity(Gravity.CENTER_HORIZONTAL);
-            TextView b = text(names[k], credits ? 13 : 15, on ? GOLD : (credits ? DIM : CREAM), on);
-            b.setPadding(dp(14), dp(10), dp(14), dp(8));
-            tab.addView(b);
-            View bar = new View(activity);  // (the selected tab: an accent bar under it)
-            bar.setBackgroundColor(on ? GOLD : Color.TRANSPARENT);
-            tab.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
-            tab.setOnClickListener(v -> {
+            // A round metal button (the mockup's rail): the glyph in a ring, the active one filled
+            // ice blue and glowing. Bigger than the first rail (24 sp -> 28 sp) so the icons read
+            // as buttons, not text.
+            TextView b = text(RAIL_ICONS[k], 28, on ? GOLD : (credits ? DIM : CREAM), on);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(4), dp(7), dp(4), dp(7));
+            GradientDrawable ring = new GradientDrawable();
+            ring.setShape(GradientDrawable.OVAL);
+            if (on) {
+                ring.setColor(EDGE);
+                ring.setStroke(dp(1), GOLD);
+                b.setShadowLayer(dp(6), 0, 0, GOLD);  // (the active icon glows ice blue)
+            } else {
+                ring.setColor(Color.TRANSPARENT);
+                ring.setStroke(dp(1), EDGE);
+            }
+            b.setBackground(ring);
+            b.setOnClickListener(v -> {
                 section = k;
                 page = null;
                 build();
                 scroll.scrollTo(0, 0);
+                slideIn();
             });
-            sections.addView(tab, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, dp(3), 0, dp(3));
+            sections.addView(b, lp);
         }
+        // Close at the foot of the rail, so the menu can be dismissed without reaching the top bar
+        TextView closeRail = text("✕", 18, DIM, false);
+        closeRail.setGravity(Gravity.CENTER);
+        closeRail.setPadding(dp(6), dp(10), dp(6), dp(6));
+        closeRail.setOnClickListener(v -> dialog.dismiss());
+        sections.addView(closeRail, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         buildList();
+    }
+
+    // The content slides in from the left when a rail icon is tapped (the rail itself never moves)
+    private void slideIn() {
+        list.setAlpha(0f);
+        list.setTranslationX(-dp(24));
+        list.animate().alpha(1f).translationX(0f).setDuration(160).start();
     }
 
     private void buildList() {
@@ -233,6 +302,10 @@ final class SettingsMenu {
             case 1:
                 buildLowEnd();
                 buildDisplay();
+                // Optimization first, as its own row (2026-12-05: Eai did not find it under "More" and said
+                // the new interface was not there — it was, one level down). The old path still works: the
+                // page is the same builder, only reached without opening "More" first.
+                pageRow(tr("Optimization", "优化"), tr("Profiles, dynamic resolution and Toaster mode.", "配置文件、动态分辨率与极低模式。"), this::buildOptimization);
                 header(tr("More", "更多"));
                 pageRow(tr("Filters", "滤镜"), tr("The VHS and PS1 looks and the colour filter.", "录像带滤镜、PS1 风格滤镜与色彩滤镜。"), this::buildFilters);
                 pageRow(tr("Graphics", "图形"), tr("Effects, detail and textures.", "特效、细节与纹理。"), this::buildGraphics);
@@ -305,7 +378,9 @@ final class SettingsMenu {
     // ---- Performance mode (low-end preset): one row that sets the resolution and the frame rate for a weak
     // phone, and puts them back as they were when it's turned off ----
     static final String[] RESOLUTIONS = {null, "resolution_360", "resolution_540", "resolution_900", "resolution_1080"};
-    // Caps under 60: Low-end mode lifts them to 60 (people turn it on for the frame rate; it never lowers it)
+    // Caps under 60: Low-end mode lifts them to 60 (people turn it on for the frame rate; it never lowers it) —
+    // except on a known Mali GPU (2026-12-05, Mali-G57, ~25 fps average, GPU ~35 ms/frame): there it lifts them
+    // to 30, because 60 fps is not sustainable and only makes the game stutter at 25.
     static final java.util.Set<String> SLOW_CAPS = new java.util.HashSet<>(java.util.Arrays.asList("fps_20", "fps_25", "fps_30", "fps_40", "fps_45"));
     static final String[] FPS_CAPS = {null, "fps_20", "fps_25", "fps_30", "fps_40", "fps_45", "60fps", "fps_90", "fps_120", "fps_144"};
 
@@ -337,27 +412,334 @@ final class SettingsMenu {
                         + "weakest ones. Both check textures less often too. Off puts back the resolution and frame rate you "
                         + "had. The resolution takes effect on the next start, the frame rate at once.",
                         "为性能较弱的手机一键提升帧率：只降低分辨率，不会降低帧率（帧率上限低于 60 的会提到 60，高于 60 的保持不变）。开：540p。极低：360p，适合最弱的机器。两者都会降低纹理检查频率。关闭后恢复之前的分辨率和帧率。分辨率下次启动生效，帧率立即生效。"),
-                new String[] {tr("Off", "关"), tr("On", "开"), tr("Toaster", "极低")}, this::lowEnd, v -> {
-                    int was = lowEnd();
-                    if (v == was) return;
-                    if (was == 0) {
-                        ini.set("low_end_prev_res", chosen(RESOLUTIONS));
-                        ini.set("low_end_prev_fps", chosen(FPS_CAPS));
-                        ini.set("low_end_prev_fast", has("fast_textures") ? "1" : "0");
+                new String[] {tr("Off", "关"), tr("On", "开"), tr("Toaster", "极低")}, this::lowEnd, this::setLowEnd);
+    }
+
+    // The low-end preset, shared by the Performance mode row above and the Optimization page's Toaster switch:
+    // on it lowers the resolution (540p, 360p for Toaster) and never the frame rate; off puts back the
+    // resolution, frame rate, fast textures and brightness you had. Turning Toaster on also lifts the picture
+    // brightness to 20 (the dark 360p picture) when it was 0; off puts it back. 20, not 60: +60 lifts the
+    // blacks to grey and, at DR 0.50x with the shadows off, the whole picture washes out white (Eai's
+    // 2026-12-05 test); the runtime also caps the brightness at +20 while at 0.50x.
+    private void setLowEnd(int v) {
+        int was = lowEnd();
+        if (v == was) return;
+        if (was == 0) {
+            ini.set("low_end_prev_res", chosen(RESOLUTIONS));
+            ini.set("low_end_prev_fps", chosen(FPS_CAPS));
+            ini.set("low_end_prev_fast", has("fast_textures") ? "1" : "0");
+            ini.set("low_end_prev_bright", ini.get("color_brightness"));
+        }
+        ini.set("low_end", v == 0 ? null : String.valueOf(v));
+        if (v == 0) {
+            String r = ini.get("low_end_prev_res"), f = ini.get("low_end_prev_fps");
+            choose(RESOLUTIONS, r == null ? "" : r);
+            choose(FPS_CAPS, f == null ? "" : f);
+            put("fast_textures", "1".equals(ini.get("low_end_prev_fast")));
+            ini.set("color_brightness", ini.get("low_end_prev_bright"));
+        } else {
+            choose(RESOLUTIONS, v == 2 ? "resolution_360" : "resolution_540");
+            if (SLOW_CAPS.contains(chosen(FPS_CAPS)))
+                choose(FPS_CAPS, gpu.known && gpu.vendor == 0x13B5 ? "fps_30" : "60fps");
+            put("fast_textures", true);
+            if (v == 2 && iniNumber("color_brightness") == 0) ini.set("color_brightness", "20");
+            // The low-end preset now also turns the optimization bundle on (2026-12-05, on by
+            // default): before this, turning Toaster on left dynres_re6, gpu_unswizzle,
+            // vertex_cache_128, upload_budget and warmup_on_load off, and the player ran with
+            // none of them. Off (v == 0) leaves the bundle as it is.
+            put("dynres_re6", true);
+            put("gpu_unswizzle", true);
+            put("vertex_cache_128", true);
+            put("upload_budget", true);
+            put("warmup_on_load", true);
+        }
+        build();  // (the resolution and frame rate rows below show the new values)
+    }
+
+    // ---- Optimization (the approved screen: profiles, dynamic resolution, Toaster mode) ----
+    // Perfil: Original / Equilibrado Mali (30 FPS) / Torradeira (360p). FPS: locked at 30 on a Mali-G57.
+    // Resolução dinâmica: the governor (runtime/src/nnsdk/nvn/window.cpp, dynres_re6). Modo torradeira: the
+    // low-end preset above (360p). Limpar cache de pipelines: the driver cache and the warm-up records.
+    // Brilho: the picture filter's brightness, 0-100 (20 is the Torradeira value now:
+    // 60 washed the picture out white at DR 0.50x, see picture_filter.cpp).
+    // Laid out like the approved RE6 mockup (2026-12-05): biohazard + OTIMIZAÇÃO stencil title, radio
+    // profile rows, a real toggle switch for dynamic resolution, a brightness slider with a sun, and the
+    // biohazard watermark. The rest of the page (Toaster, cache, FPS) stays, below the fold.
+    private void buildOptimization() {
+        // The page header (like the approved mockup): biohazard + OTIMIZAÇÃO big in ice blue,
+        // stencil-spaced. No new string: the title reuses this page's own name, upper-cased.
+        TextView optTitle = text("\u2623\uFE0E  " + tr("Optimization", "优化").toUpperCase(), 30, GOLD, true);
+        optTitle.setLetterSpacing(0.12f);
+        optTitle.setShadowLayer(dp(6), 0, 0, GOLD);
+        optTitle.setPadding(dp(4), dp(8), 0, dp(2));
+        list.addView(optTitle);
+        list.addView(rule(EDGE, 1));
+
+        // PERFIL DE DESEMPENHO: radio rows, like the mockup (the selected one bright blue, checked)
+        optHeader(tr("Performance profile", "性能配置").toUpperCase());
+        String[] profiles = {tr("Original", "原始"), tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）"),
+                tr("Torradeira (360p)", "极低（360p）")};
+        int current = optProfile();
+        for (int i = 0; i < profiles.length; i++) {
+            final int v = i;
+            radioRow(profiles[i], v == current, () -> {
+                applyOptProfile(v);
+                build();
+            });
+        }
+        note(tr("Three bundles of settings for this phone. Equilibrado Mali is the one for a Mali-G57: 30 fps, "
+                + "dynamic resolution, GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload "
+                + "budget and pipeline warm-up back on. "
+                + "Torradeira is the same low-end preset, now also with dynamic resolution, GPU texture "
+                + "unswizzle, 128 MB vertex cache, a per-frame texture upload budget and pipeline warm-up on "
+                + "(they are on by default; the Dynamic resolution switch below turns the governor off). "
+                + "Original is the settings that ran best before, also with that bundle on — what sets "
+                + "Equilibrado Mali apart is the 360p low-end preset and the 30 fps lock.",
+                "三组针对本设备的设置组合。Mali 均衡适合 Mali-G57：30 帧、动态分辨率、GPU 纹理解包、128 MB 顶点缓存、每帧纹理上传上限，并重新开启管线预热。极低是同样的低配预设，如今也开启动态分辨率、GPU 解包、128 MB 顶点缓存、每帧纹理上传上限和管线预热（这些默认开启；下面的动态分辨率开关可以关闭调节器）。原始是之前运行最好的设置，同样开启了这套优化——Mali 均衡的区别在于 360p 低配预设和 30 帧锁定。"));
+
+        // Resolução dinâmica: a real toggle switch, like the mockup (blue pill, white knob)
+        switchRow(tr("Dynamic resolution", "动态分辨率"), has("dynres_re6"), v -> {
+            put("dynres_re6", v != 0);
+            build();
+        });
+        note(tr("During the game, when the frame rate stays below 25 for 5 seconds the load steps down to 0.75x, "
+                + "and to 0.50x below 20; it only steps back up above 28 for 10 seconds. Heat steps it down the "
+                + "same way. At 0.75x the game is capped at 30 fps; at 0.50x the shadows go off until it recovers. "
+                + "At 0.50x the picture filter's brightness is capped at +20 and a little contrast is added back, "
+                + "so the picture does not wash out white. "
+                + "The overlay shows the level (DR 0,75x / DR 0,50x). RE6 has no live resolution of its own — "
+                + "its render size is fixed at start — so this steps the render load down instead. Applies at once.",
+                "游戏中帧率持续 5 秒低于 25 时负载降至 0.75 倍，低于 20 时降至 0.50 倍；只有高于 28 持续 10 秒才回升。过热时同样会降低。0.75 倍时游戏限制为 30 帧，0.50 倍时阴影会暂时关闭直至恢复。在 0.50 倍时画面滤镜亮度上限为 +20，并会补回一点对比度，以免画面发白。悬浮窗会显示当前级别（DR 0,75x / DR 0,50x）。RE6 本身没有实时分辨率（渲染尺寸在启动时固定），因此这里降低的是渲染负载。立即生效。"));
+
+        // BRILHO: sun + slider + %, like the mockup
+        optHeader(tr("Brightness", "亮度").toUpperCase());
+        brightnessRow();
+        note(tr("The picture filter's brightness, for the dark 360p picture. 20 is the Toaster value. Applies at once.",
+                "画面滤镜亮度，用于偏暗的 360p 画面。20 为极低模式的推荐值。立即生效。"));
+        // The biohazard watermark, like the mockup's big emblem under the slider: a large, very dark
+        // blue glyph at the right edge — decoration only, it reads as a shadow of the title's mark.
+        TextView mark = text("\u2623\uFE0E", 72, 0xFF10233A, true);
+        mark.setGravity(Gravity.END);
+        mark.setPadding(0, dp(4), dp(8), 0);
+        list.addView(mark);
+
+        // The rest of the page, below the fold: Toaster mode (same switch look), the cache, the FPS line
+        optHeader(tr("Toaster mode", "极低模式"));
+        switchRow(tr("Toaster mode", "极低模式"), lowEnd() == 2, v -> setLowEnd(v == 1 ? 2 : 0));
+        note(tr("The low-end preset: 360p, no shadows, fast textures, and the brightness lifted to 20. Off puts "
+                + "back the resolution, frame rate and brightness you had.",
+                "低配预设：360p、无阴影、快速纹理，亮度提至 20。关闭后恢复之前的分辨率、帧率和亮度。"));
+        if (lowEnd() == 2)
+            warn(tr("360p, no shadows and fast textures - the picture gets darker and grainier, that's the cost of performance",
+                    "360p、无阴影、快速纹理——画面会更暗、颗粒更多，这是性能的代价"));
+        action(tr("Clear pipeline cache", "清除管线缓存"),
+                tr("Deletes the driver pipeline cache (pipelines.bin) and the warm-up records: the next start rebuilds "
+                        + "them, so use it only if a pipeline build keeps crashing.",
+                        "删除驱动管线缓存（pipelines.bin）及预热记录：下次启动会重新生成，仅在管线编译持续崩溃时使用。"),
+                () -> {
+                    if (folder != null) {
+                        new File(folder, "pipelines.bin").delete();
+                        new File(folder, "pipelines_estado.bin").delete();
                     }
-                    ini.set("low_end", v == 0 ? null : String.valueOf(v));
-                    if (v == 0) {
-                        String r = ini.get("low_end_prev_res"), f = ini.get("low_end_prev_fps");
-                        choose(RESOLUTIONS, r == null ? "" : r);
-                        choose(FPS_CAPS, f == null ? "" : f);
-                        put("fast_textures", "1".equals(ini.get("low_end_prev_fast")));
-                    } else {
-                        choose(RESOLUTIONS, v == 2 ? "resolution_360" : "resolution_540");
-                        if (SLOW_CAPS.contains(chosen(FPS_CAPS))) choose(FPS_CAPS, "60fps");
-                        put("fast_textures", true);
-                    }
-                    build();  // (the resolution and frame rate rows below show the new values)
+                    buildList();
                 });
+        note(tr("Pipeline cache: ", "管线缓存：") + pipelineCacheSize());
+        header(tr("FPS", "帧率"));
+        note(fpsText());
+        note(tr("Changes will be applied in the next scene", "更改将在下一个场景生效"));
+    }
+
+    // A section header on the Optimization page, like the mockup's (ice-blue caps, stencil-spaced,
+    // rule under). Smaller than header() — this page is dense.
+    private void optHeader(String title) {
+        TextView t = text(title, 16, GOLD, true);
+        t.setLetterSpacing(0.08f);
+        t.setPadding(dp(4), dp(14), 0, dp(4));
+        list.addView(t);
+        list.addView(rule(EDGE, 1));
+    }
+
+    // A radio row, like the mockup's profile rows: the label on the left, a circle on the right
+    // (checked when selected). The selected row is the bright blue gradient, like the drop-down's.
+    private void radioRow(String label, boolean selected, Runnable tap) {
+        LinearLayout r = new LinearLayout(activity);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(14), dp(12), dp(14), dp(12));
+        r.setBackground(selected ? gold() : plate(ROW, 1, 2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, 0);
+        r.setLayoutParams(lp);
+        TextView t = text(label, 16, selected ? INK : CREAM, selected);
+        r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView circle = text(selected ? "\u2713" : "\u25CB", selected ? 16 : 22, selected ? INK : DIM, true);
+        if (selected) {
+            GradientDrawable ring = new GradientDrawable();
+            ring.setShape(GradientDrawable.OVAL);
+            ring.setStroke(dp(2), INK);
+            circle.setBackground(ring);
+            circle.setGravity(Gravity.CENTER);
+        }
+        r.addView(circle, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        r.setOnClickListener(v -> tap.run());
+        list.addView(r);
+    }
+
+    // A row with a real toggle switch (blue pill, white knob), like the mockup's dynamic-resolution
+    // row. set takes 0/1; the page re-renders after the tap, like the other rows.
+    private void switchRow(String title, boolean on, IntConsumer set) {
+        LinearLayout r = new LinearLayout(activity);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(14), dp(12), dp(14), dp(12));
+        r.setBackground(plate(ROW, 1, 2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, 0);
+        r.setLayoutParams(lp);
+        TextView t = text(title, 16, CREAM, false);
+        r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        // The pill: blue when on, dark when off; the white knob rides left or right.
+        LinearLayout pill = new LinearLayout(activity);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(4), dp(4), dp(4), dp(4));
+        pill.setBackground(plate(on ? EDGE : ROW, 1, 15));
+        View knob = new View(activity);
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(Color.WHITE);
+        knob.setBackground(dot);
+        View space = new View(activity);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        if (on) {
+            pill.addView(space, sp);
+            pill.addView(knob, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        } else {
+            pill.addView(knob, new LinearLayout.LayoutParams(dp(22), dp(22)));
+            pill.addView(space, sp);
+        }
+        r.addView(pill, new LinearLayout.LayoutParams(dp(56), dp(30)));
+        r.setOnClickListener(v -> {
+            set.accept(on ? 0 : 1);
+            build();
+        });
+        list.addView(r);
+    }
+
+    // The brightness slider, like the mockup: sun, slider, %. Commits on release (rounded to 5,
+    // like the old steppers); the label follows the thumb live.
+    private void brightnessRow() {
+        LinearLayout r = new LinearLayout(activity);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(14), dp(10), dp(14), dp(10));
+        r.setBackground(plate(ROW, 1, 2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, 0);
+        r.setLayoutParams(lp);
+        TextView sun = text("\u2600\uFE0E", 22, GOLD, false);
+        sun.setPadding(0, 0, dp(10), 0);
+        r.addView(sun);
+        SeekBar bar = new SeekBar(activity);
+        bar.setMax(100);
+        int cur = iniNumber("color_brightness");
+        bar.setProgress(cur);
+        final TextView pct = text(cur + " %", 16, GOLD, false);
+        pct.setPadding(dp(10), 0, 0, 0);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                pct.setText(p + " %");
+            }
+            public void onStartTrackingTouch(SeekBar s) {
+            }
+            public void onStopTrackingTouch(SeekBar s) {
+                int v = (s.getProgress() + 2) / 5 * 5;
+                if (v > 100) v = 100;
+                s.setProgress(v);
+                ini.set("color_brightness", v == 0 ? null : String.valueOf(v));
+                pct.setText(v + " %");
+                changed();
+            }
+        });
+        r.addView(bar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        r.addView(pct);
+        list.addView(r);
+    }
+
+    // The Optimization profile, derived from the switches themselves (so the two screens never disagree):
+    // Torradeira is the low-end preset on; Equilibrado Mali is that plus the Mali bundle; Original is the
+    // bundle that ran best, with the low-end preset off. Anything else reads as Original. Since 2026-12-05
+    // the chosen profile is also written as opt_profile (applyOptProfile), because Torradeira and Mali
+    // now both run with the bundle on — the switches alone can no longer tell them apart. Old inis
+    // without the marker fall back to the switch inference below.
+    private int optProfile() {
+        String profile = ini.get("opt_profile");
+        if ("mali".equals(profile)) return 1;
+        if ("torradeira".equals(profile)) return 2;
+        if ("original".equals(profile)) return 0;
+        if ("540p".equals(profile)) return 0;  // (no 540p row on this page; it read as Original before too)
+        boolean mali = has("no_shadows") && !has("60fps") && has("fps_30") && has("fast_textures")
+                && has("no_readback_copies") && has("dynres_re6") && has("gpu_unswizzle") && has("vertex_cache_128")
+                && !has("single_thread_pipelines");
+        if (lowEnd() == 2) return mali ? 1 : 2;
+        return 0;
+    }
+
+    private void applyOptProfile(int v) {
+        if (v == 1 || v == 2) setLowEnd(2);  // (360p; the brightness goes to 20 when it was 0)
+        else setLowEnd(0);  // (puts back the resolution and frame rate you had)
+        ini.set("opt_profile", v == 1 ? "mali" : v == 2 ? "torradeira" : "original");
+        put("no_shadows", true);
+        put("fast_textures", true);
+        put("60fps", false);
+        put("fps_30", true);
+        put("no_readback_copies", true);
+        // The optimization bundle, on for every profile since 2026-12-05 (Eai: "ative tudo isso"):
+        // before this, Torradeira and Original turned dynres_re6, gpu_unswizzle, vertex_cache_128,
+        // upload_budget and warmup_on_load off, so a player on Torradeira ran with none of them (the
+        // 2026-12-05 14:13 log). The Dynamic resolution switch on this page still turns the governor
+        // off by hand; the other four stay on unless the player picks a profile that turns them off —
+        // none does any more. What still sets Equilibrado Mali apart is single_thread_pipelines off
+        // (warm-up can only run without it).
+        put("dynres_re6", true);
+        put("gpu_unswizzle", true);
+        put("vertex_cache_128", true);
+        put("upload_budget", true);  // (the per-frame deswizzle budget)
+        put("warmup_on_load", true);  // (the pipeline warm-up after a load)
+        if (v == 1) put("single_thread_pipelines", false);  // (warm-up back on; Torradeira leaves it as it was)
+        put("bc_astc", false);
+        put("no_af", false);
+        put("no_motion_blur", false);
+        put("no_lens_flare", false);
+        put("adpf_boost", false);
+        put("no_fsr", false);
+        put("no_async_shaders", false);
+        put("async_present", false);
+    }
+
+    // The FPS row of the Optimization page: locked at 30 on a known Mali GPU, else the cap in force.
+    private String fpsText() {
+        if (gpu.known && gpu.vendor == 0x13B5)
+            return tr("30 FPS locked on this GPU - ", "此 GPU 上锁定 30 帧 - ")
+                    + (gpu.name.isEmpty() ? "Mali-G57" : gpu.name);
+        String cap = chosen(FPS_CAPS);
+        return cap.isEmpty() ? tr("No frame rate limit: the game decides.", "无帧率限制：由游戏决定。")
+                : tr("Frame rate limit: ", "帧率上限：") + cap.replace("fps_", "").replace("60fps", "60") + " FPS";
+    }
+
+    private String pipelineCacheSize() {
+        long bytes = 0;
+        if (folder != null) {
+            for (String name : new String[] {"pipelines.bin", "pipelines_estado.bin"}) {
+                File f = new File(folder, name);
+                if (f.isFile()) bytes += f.length();
+            }
+        }
+        return bytes < 1048576 ? (bytes / 1024) + " KB"
+                : String.format(java.util.Locale.ROOT, "%.1f MB", bytes / 1048576.0);
     }
 
     // ---- Filters: the VHS and PS1 looks and the colour filter (nvn/picture_filter.cpp; live) ----
@@ -2146,6 +2528,19 @@ final class SettingsMenu {
         list.addView(t);
     }
 
+    // A warning note: amber text in a box (the amber is fixed: the theme's accent is blue, and a warning
+    // wants to read as one in every theme). Used by the Optimization page's Toaster warning.
+    private void warn(String s) {
+        TextView t = text("⚠  " + s, 13, 0xFFF2C94C, true);
+        t.setPadding(dp(14), dp(10), dp(14), dp(10));
+        t.setBackground(plate(ROW, 1, 2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, dp(2));
+        t.setLayoutParams(lp);
+        list.addView(t);
+    }
+
     // A row: title on the left, value and "?" on the right; a tap calls click(+1)
     private TextView row(String title, String value, String help, IntConsumer click, boolean steppers) {
         TextView v = text(value, 16, GOLD, false);
@@ -2392,6 +2787,9 @@ final class SettingsMenu {
         "resolution_432", "resolution_480", "resolution_576", "resolution_648", "resolution_720", "resolution_540", "resolution_900", "resolution_1080", "shadow_cache",
         "shadow_half", "shadow_quarter", "short_subgroups", "single_thread_pipelines", "small_object_culling",
         "texture_bias_1", "texture_bias_2", "tv_mode", "ultrawide", "verbose_log", "wide_view",
+        // Optimization page (2026-12-05): the dynamic resolution governor, the small vertex cache, the
+        // per-frame deswizzle budget and the warm-up after a load.
+        "dynres_re6", "vertex_cache_128", "upload_budget", "warmup_on_load",
     };
 
     private boolean has(String name) {
