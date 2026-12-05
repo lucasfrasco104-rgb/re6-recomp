@@ -31,9 +31,15 @@
 #include "loader/crash.h"
 #include "loader/run.h"
 #include "nnsdk/host.h"
-#include "nnsdk/nvn/commands.h"
 #include "nnsdk/rutas.h"
 #include "nnsdk/ini.h"
+
+// (2026-12-05) Declaración directa, sin #include "nnsdk/nvn/commands.h": ese encabezado arrastra
+// objects.h/state.h -> vk.h -> <volk.h>, y este archivo se compila en el objetivo `nier`, que no
+// tiene el include de volk (solo `nnsdk` lo tiene). Incluirlo rompía el build con
+// "fatal error: 'volk.h' file not found" (builds #27/#28). La función vive en libnnsdk.so, ya
+// cargada en el proceso cuando esto corre, así que la declaración basta.
+namespace nvn { void save_pipeline_cache_now(); }
 
 namespace {
 
