@@ -17,7 +17,7 @@ port), changed to run Resident Evil 6.
 
 1. **Dump the game**: the `exefs` and `romfs` of Resident Evil 6, **base 1.0.0 or the 1.0.2 update** (1.0.2 adds motion
    aiming), from your own Switch ([how](#1-the-game-files)).
-2. **Install the app**: `re6port-vX.Y.Z.apk` from [Releases](https://github.com/MithrandirTheBrave/re6-recomp/releases);
+2. **Install the app**: `RE6-Recomp.apk` from [Releases](https://github.com/MithrandirTheBrave/re6-recomp/releases);
    check its SHA-256.
 3. **First start**: allow file access → pick the game folder → pick a data folder → pick a GPU driver
    ([details](#2-install-and-first-start)).
@@ -228,7 +228,7 @@ You need the Android SDK (platform `android-33`, build-tools `35.0.0`), NDK `28.
 bash tools/setup.sh         # third-party sources into third_party/
 bash tools/shaders.sh       # the runtime's compute shaders
 bash tools/build_ffmpeg.sh  # optional: FFmpeg's MP4 demuxer (a fallback for videos)
-bash tools/build_apk.sh     # writes build/re6port.apk
+bash tools/build_apk.sh     # writes build/RE6-Recomp.apk
 ```
 
 `build_apk.sh` options (environment variables): `PACKAGE` / `LABEL` to install beside another build; `RELEASE=1` with
