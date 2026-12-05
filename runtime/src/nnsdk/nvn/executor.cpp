@@ -5151,12 +5151,23 @@ void Executor::upload(Texture& t) {
             // primeiro nível de cada uma passava pela isenção, então o orçamento nunca travava. Por isso há
             // um teto duro: passado 2x o orçamento num frame, até os primeiros níveis são adiados para o
             // frame seguinte — a textura aparece um frame depois, em vez de travar o frame atual.)
+            // (2026-12-05, segunda volta: o teto duro não era duro. Ele comparava só o que já foi
+            // deswizzlado no frame, sem o nível que está para entrar — um nível grande começado com o
+            // contador a 63 MB levava o total a 94 MB. O log mostrou o mesmo número em 3 sessões seguidas
+            // ao entrar na mesma área (1215 deswizzles, 93,9 MB num frame, teto de 64 MB, orçamento
+            // ligado). Agora o nível só entra se couber dentro do teto; o que não couber fica para o
+            // próximo frame, como os outros níveis adiados. Um nível sozinho maior que o teto continua a
+            // entrar: com o contador a 0 a condição de fora (deswizzle_bytes_ >= orçamento) é falsa, então
+            // ele nunca é adiado — sem isso a textura nunca apareceria, e um nível não se parte entre
+            // frames. Nota: o "deswizzle X ms (N, Y MB)" do log soma também a conversão BC->ASTC, que não
+            // passa por aqui; o Y total pode continuar acima de 64 MB por causa dela, mas a parte do
+            // deswizzle de CPU fica dentro do teto.)
             if (!L.linear && !gpu_rows && !t.bcn && NVN_FLAG("upload_budget")) {
                 if (deswizzle_frame_ != frame_) {
                     deswizzle_frame_ = frame_;
                     deswizzle_bytes_ = 0;
                 }
-                const bool over_hard_cap = deswizzle_bytes_ >= 2 * kDeswizzleBudgetPerFrame;
+                const bool over_hard_cap = deswizzle_bytes_ + linear_size > 2 * kDeswizzleBudgetPerFrame;
                 if (deswizzle_bytes_ >= kDeswizzleBudgetPerFrame &&
                     (over_hard_cap || t.gpu_levels > 0 || any_level_done)) {
                     t.level_full_hash[index] = 0;
