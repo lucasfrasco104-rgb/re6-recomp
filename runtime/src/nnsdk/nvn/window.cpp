@@ -27,6 +27,7 @@
 #include "nnsdk/nvn/picture_filter.h"
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/present_rotate.h"
+#include "nnsdk/movie.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/present_probe.h"
 #include "nnsdk/nvn/nvn.h"
@@ -36,9 +37,6 @@
 namespace nnsdk {
 extern float g_re6_max_fps;  // re6_display.cpp: RE6's MaxFps above 60
 void re6_debug_render_dump();  // re6_display.cpp (debug, log_viewports)
-namespace movie {
-bool video_playing();  // movie.cpp: a video decoder is playing (movie zoom fix, 2026-12-05)
-}
 }
 
 namespace {

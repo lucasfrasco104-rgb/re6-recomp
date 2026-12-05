@@ -31,6 +31,7 @@
 #include <vector>
 #include <unistd.h>
 
+#include "nnsdk/movie.h"
 #include "nnsdk/movie_ff.h"
 #include "nnsdk/os.h"
 #include "nnsdk/runtime.h"
@@ -621,9 +622,9 @@ static std::atomic<int> g_decoder_ids{0};
 // scene's 960x540 region, so the video was cropped to its top-left corner and stretched).
 // Only video decoders count (audio ones have video == false). This is separate from
 // g_live, which only ever holds hardware decoders — the logo video decodes by software
-// (FFmpeg) and never enters it.
-static std::atomic<int> g_video_playing{0};
-bool video_playing() { return g_video_playing.load(std::memory_order_relaxed) > 0; }
+// (FFmpeg) and never enters it. The counter and video_playing() live in movie.h (inline,
+// one instance program-wide); the out-of-line definition used to be here and failed to
+// link in build #53 ("undefined symbol: nnsdk::movie::video_playing()").
 
 Decoder::Decoder(DecoderType, DecoderOutputFormat, DecoderMode, int) : impl_(new Impl) {
     impl_->id = ++g_decoder_ids;
