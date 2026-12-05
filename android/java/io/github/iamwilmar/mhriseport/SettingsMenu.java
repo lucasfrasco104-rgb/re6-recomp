@@ -168,6 +168,12 @@ final class SettingsMenu {
                 + "to hide or show the touch controls", "设置即时保存 · 部分需重启生效（说明里会注明）· 长按画面空白处可隐藏 / 显示触屏按键"), 12, DIM, false);
         foot.setPadding(dp(12), dp(5), dp(12), dp(6));
         content.addView(foot);
+        // Open on the Optimization page (2026-12-05: the approved mockup shows it, not the generic
+        // Graphics & Audio rows). The rail still switches sections as before, and the page's Back
+        // row returns to the section's rows.
+        section = 1;
+        page = this::buildOptimization;
+        pageTitle = tr("Optimization", "优化");
         build();
 
         dialog.setContentView(root);
@@ -175,12 +181,22 @@ final class SettingsMenu {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             DisplayMetrics m = activity.getResources().getDisplayMetrics();
-            // Slim (2026-12-05): a narrower window (was 940 dp / 94%) so the game stays visible at the sides
-            w.setLayout(Math.min(dp(720), (int) (m.widthPixels * 0.88f)), (int) (m.heightPixels * 0.90f));
+            // Narrow (2026-12-05: the approved mockup shows the panel at ~40% of the width, the game
+            // fully visible on the right — it was 88% and hid the game). At least 320 dp so the rows
+            // stay readable on small screens, at most 560 dp so it never eats the game on big ones:
+            // 1920 px wide -> 45% (864 px); 1280 px wide -> the 320 dp floor wins (640 px, 50%).
+            w.setLayout(Math.max(dp(320), Math.min(dp(560), (int) (m.widthPixels * 0.45f))), (int) (m.heightPixels * 0.90f));
         }
     }
 
-    void show() { dialog.show(); }
+    void show() {
+        // Hide the touch menu (gear) button while the settings are open (2026-12-05: it drew over
+        // the top of the panel); the dismiss listener brings it back on every close path (X, back,
+        // tap outside). Every path that shows this dialog goes through here.
+        activity.setTouchMenuButtonHidden(true);
+        dialog.setOnDismissListener(d -> activity.setTouchMenuButtonHidden(false));
+        dialog.show();
+    }
 
     private void changed() { activity.refresh(); }
 
@@ -440,6 +456,14 @@ final class SettingsMenu {
     // Brilho no modo torradeira: the picture filter's brightness, 0-100 (20 is the Torradeira value now:
     // 60 washed the picture out white at DR 0.50x, see picture_filter.cpp).
     private void buildOptimization() {
+        // The page header (2026-12-05: like the approved mockup): biohazard + OTIMIZAÇÃO big in ice
+        // blue, stencil-spaced. No new string: the title reuses this page's own name, upper-cased.
+        TextView optTitle = text("\u2623\uFE0E  " + tr("Optimization", "优化").toUpperCase(), 30, GOLD, true);
+        optTitle.setLetterSpacing(0.12f);
+        optTitle.setShadowLayer(dp(6), 0, 0, GOLD);
+        optTitle.setPadding(dp(4), dp(8), 0, dp(2));
+        list.addView(optTitle);
+        list.addView(rule(EDGE, 1));
         choice(tr("Profile", "配置文件"),
                 tr("Three bundles of settings for this phone. Equilibrado Mali is the one for a Mali-G57: 30 fps, "
                         + "dynamic resolution, GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload "
