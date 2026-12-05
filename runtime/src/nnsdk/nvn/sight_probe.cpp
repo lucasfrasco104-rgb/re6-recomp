@@ -114,13 +114,21 @@ bool make_buffer(SightProbe& p) {
     return true;
 }
 
-// What was drawn `d` deep is this far along the view (0: nothing drawn there, or behind the camera)
+}  // namespace
+
+// What was drawn `d` deep is this far along the view (0: nothing drawn there, or behind the camera).
+// (2026-12-05) OUTSIDE the anonymous namespace on purpose: the header declares it in `nvn` and
+// executor.cpp (occlusion) calls it, so it needs external linkage. It was defined inside the
+// anonymous namespace before, which gave it internal linkage and broke the build with
+// "undefined symbol: nvn::sight_depth_to_distance" (build #42).
 float sight_depth_to_distance(float d, float a, float b) {
     const float den = d - a;
     if (std::fabs(den) < 1e-9f) return 0.0f;
     const float w = b / den;
     return w > 0.0f && std::isfinite(w) ? w : 0.0f;
 }
+
+namespace {
 
 float distance_of(float d, float a, float b) { return sight_depth_to_distance(d, a, b); }
 
