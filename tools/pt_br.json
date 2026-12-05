@@ -1,5 +1,5 @@
 {
-  "sha1": "882458612d5b02a1844beb84a9912837c3045786",
+  "sha1": "695327d5b528dd3eae02255fb1813d344cc6954f",
   "menu": {
     "0": "Configurações",
     "1": "As alterações são salvas na hora · algumas exigem reiniciar (avisam quando for o caso) · mantenha o dedo pressionado num ponto vazio para ocultar ou mostrar os controles de toque",
@@ -53,7 +53,7 @@
     "49": "Ligado",
     "50": "Torradeira",
     "51": "Perfil",
-    "52": "Três conjuntos de configurações para este celular. Equilibrado Mali é o ideal para um Mali-G57: 30 FPS, resolução dinâmica, unswizzle de texturas na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento de pipelines de volta. Torradeira é o mesmo preset de baixo desempenho, agora também com resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento ligado (eles ficam ligados por padrão; o interruptor de resolução dinâmica abaixo desliga o governador). Original são as configurações que rodavam melhor antes, também com esse conjunto ligado — o que diferencia o Equilibrado Mali é o preset de baixo desempenho em 360p e a trava de 30 FPS.",
+    "52": "Três conjuntos de configurações para este celular. Equilibrado Mali é o ideal para um Mali-G57: 30 FPS, resolução dinâmica, unswizzle de texturas na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento de pipelines de volta. Torradeira é o mesmo preset de baixo desempenho, agora também com resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento ligado (eles ficam ligados por padrão; o interruptor de resolução dinâmica abaixo desliga o governador). Original são as configurações que rodavam melhor antes, também com esse conjunto ligado — o que diferencia o Equilibrado Mali é a trava de 30 FPS e o pré-aquecimento de pipelines de volta, e ele mantém a resolução que você escolheu (360p só com o preset Torradeira).",
     "53": "Original",
     "54": "Equilibrado Mali (30 FPS)",
     "55": "Torradeira (360p)",

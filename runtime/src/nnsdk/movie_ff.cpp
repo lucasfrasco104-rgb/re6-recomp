@@ -334,12 +334,19 @@ bool select_track(Demuxer* d, int track, bool on) {
 }
 
 int next_track(Demuxer* d) {
+    // (2026-12-05, crash #57) Every function below locks d->m, the first member (offset 0) of
+    // the Demuxer — a null d would crash in pthread_mutex_lock exactly like the faulting 0x50
+    // mutex in that crash. The exact call is unproven without symbols, but a null Demuxer must
+    // return an error here, never crash. (Callers already guard `if (impl_->ff)`; this is
+    // defense in depth for a stale pointer.)
+    if (!d) return -1;
     std::lock_guard lock(d->m);
     d->fill();
     return d->have ? d->sample_track : -1;
 }
 
 int64_t sample_time(Demuxer* d) {
+    if (!d) return -1;
     std::lock_guard lock(d->m);
     d->fill();
     if (!d->have) return -1;
@@ -351,18 +358,21 @@ int64_t sample_time(Demuxer* d) {
 }
 
 bool sample_sync(Demuxer* d) {
+    if (!d) return false;
     std::lock_guard lock(d->m);
     d->fill();
     return d->have && (d->pkt->flags & AV_PKT_FLAG_KEY);
 }
 
 ssize_t sample_size(Demuxer* d) {
+    if (!d) return -1;
     std::lock_guard lock(d->m);
     d->fill();
     return d->have ? static_cast<ssize_t>(d->sample.size()) : -1;
 }
 
 ssize_t read_sample(Demuxer* d, uint8_t* out, size_t capacity) {
+    if (!d) return -1;
     std::lock_guard lock(d->m);
     d->fill();
     if (!d->have || d->sample.size() > capacity) return -1;
@@ -371,6 +381,7 @@ ssize_t read_sample(Demuxer* d, uint8_t* out, size_t capacity) {
 }
 
 bool advance(Demuxer* d) {
+    if (!d) return false;
     std::lock_guard lock(d->m);
     if (d->have) {
         av_packet_unref(d->pkt);
@@ -381,6 +392,7 @@ bool advance(Demuxer* d) {
 }
 
 bool seek(Demuxer* d, int64_t time_us, bool forward) {
+    if (!d) return false;
     std::lock_guard lock(d->m);
     if (d->have) {
         av_packet_unref(d->pkt);
@@ -392,6 +404,7 @@ bool seek(Demuxer* d, int64_t time_us, bool forward) {
 }
 
 int64_t duration_us(Demuxer* d) {
+    if (!d) return 0;  // (2026-12-05, crash #57) see next_track: never dereference a null Demuxer.
     int64_t end = 0;
     for (int i = 0; i < d->ntracks; i++) {
         AVStream* s = d->fmt->streams[d->map[i]];

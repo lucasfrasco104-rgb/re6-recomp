@@ -347,7 +347,8 @@ struct Decoder::Impl {
     FrameLayout layout;
     bool logged_first_frame = false;
     int decoded = 0, sent = 0, released = 0;  // DEPURACIÓN
-    // The end of the stream came out (output flag 4); the codec stopped (Stop: a stopped codec needs Configure again).
+    // The end of the stream came out (output flag 4); stopped by Stop() — hardware and software
+    // alike (a stopped decoder needs Configure again, which clears it; see the Stop() note below).
     bool eos_out = false, stopped = false;
     int id = 0, input_callbacks = 0;  // diagnosis (2026-11-28, every other title loop without frames)
     int acq_in = 0, acq_out = 0;
@@ -812,6 +813,10 @@ Status Decoder::GetOutputFormat(MediaData* out) {
 Status Decoder::Start() {
     Impl::Use use(impl_);
     if (!use.ok) return kError;
+    // (2026-12-05, crash #57) A stopped decoder needs Configure again — the hardware path already
+    // failed here (AMediaCodec_start on a stopped codec errors), but the software path restarted
+    // and took inputs again after Stop. Refuse before counting as playing.
+    if (impl_->stopped) return kError;
     // The movie plays from here until Stop/destruction (or a re-Configure): the present
     // shows the whole output while this is up. Only video decoders count.
     if (impl_->video && !impl_->playing_counted.exchange(true, std::memory_order_relaxed))
@@ -833,7 +838,11 @@ Status Decoder::Stop() {
         g_video_playing.fetch_sub(1, std::memory_order_relaxed);
     printf("[movie] decoder #%d: Stop (frames %d)\n", impl_->id, impl_->decoded);
     if (impl_->codec && !impl_->stopped) AMediaCodec_stop(impl_->codec);
-    impl_->stopped = impl_->codec != nullptr;  // (a stopped codec needs Configure again, which clears it)
+    // (2026-12-05, crash #57) Stopped means stopped — hardware AND software alike. Before, this
+    // was `impl_->codec != nullptr`, so a software decoder (codec == null) never counted as
+    // stopped and the game kept feeding it inputs after Stop (log #57: inputs 39/40 after Stop at
+    // 35 frames, then SIGSEGV in pthread_mutex_lock on the feed loop). Configure clears it.
+    impl_->stopped = true;
     impl_->clear_queues();
     return kOk;
 }
@@ -844,6 +853,9 @@ Status Decoder::Reset() { return Stop(); }
 Status Decoder::Flush() {
     Impl::Use use(impl_);
     if (!use.ok) return kError;
+    // (2026-12-05, crash #57) Same as Start: flush on a stopped decoder fails on the hardware
+    // path, and on the software path it re-armed the input queue (sw_give_inputs) after Stop.
+    if (impl_->stopped) return kError;
     if (impl_->sw) {
         movie_ff::sw_flush(impl_->sw);
         impl_->clear_queues();
@@ -903,6 +915,16 @@ Status Decoder::GetInputBuffer(int index, Buffer* out) {
 Status Decoder::SendInputBufferForDecode(int index, int offset, int size, long time_us, unsigned flags) {
     Impl::Use use(impl_);
     if (!use.ok) return kError;
+    // (2026-12-05, crash #57) A stopped decoder takes no more inputs. The hardware path already
+    // refused them (AMediaCodec_queueInputBuffer on a stopped codec fails -> kError, via
+    // from_media); the software path had no gate, so the game kept decoding inputs after Stop and
+    // crashed in the feed loop. This is the same kError the hardware path returns.
+    if (impl_->stopped) {
+        static std::atomic<int> refused{0};
+        if (refused.fetch_add(1, std::memory_order_relaxed) < 4)
+            printf("[movie] decoder #%d: entrada rechazada (parado)\n", impl_->id);
+        return kError;
+    }
     if (impl_->sw) {
         if (index < 0 || index >= Impl::kSwIn) return kError;
         std::lock_guard lock(impl_->m);
@@ -1161,6 +1183,11 @@ struct Source {
 
 ssize_t source_read(void* user, off64_t offset, void* buffer, size_t size) {
     auto* s = static_cast<Source*>(user);
+    // (2026-12-05, crash #57: SIGSEGV in pthread_mutex_lock on the AV thread, faulting mutex
+    // 0x50 — every video-path mutex is the first member (offset 0) of its object, so the object
+    // pointer itself was 0x50. The exact call is unproven without symbols, but a null/stale
+    // object must return an error here, never crash.) A null source is end of stream.
+    if (!s) return -1;
     if (size == 0) return 0;
     std::lock_guard lock(s->m);
     if (offset < 0 || (s->size >= 0 && offset >= s->size)) return -1;
@@ -1181,12 +1208,14 @@ ssize_t source_read(void* user, off64_t offset, void* buffer, size_t size) {
 
 ssize_t source_size(void* user) {
     auto* s = static_cast<Source*>(user);
+    if (!s) return -1;  // (2026-12-05, crash #57) see source_read: never lock a null object.
     std::lock_guard lock(s->m);
     return s->size;
 }
 
 void source_close(void* user) {
     auto* s = static_cast<Source*>(user);
+    if (!s) return;  // (2026-12-05, crash #57) see source_read: never lock a null object.
     if (!s->closed.exchange(true)) s->release();
 }
 

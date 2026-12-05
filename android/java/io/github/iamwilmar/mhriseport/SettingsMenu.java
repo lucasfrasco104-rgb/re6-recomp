@@ -472,8 +472,9 @@ final class SettingsMenu {
                         + "unswizzle, 128 MB vertex cache, a per-frame texture upload budget and pipeline warm-up on "
                         + "(they are on by default; the Dynamic resolution switch below turns the governor off). "
                         + "Original is the settings that ran best before, also with that bundle on — what sets "
-                        + "Equilibrado Mali apart is the 360p low-end preset and the 30 fps lock.",
-                        "三组针对本设备的设置组合。Mali 均衡适合 Mali-G57：30 帧、动态分辨率、GPU 纹理解包、128 MB 顶点缓存、每帧纹理上传上限，并重新开启管线预热。极低是同样的低配预设，如今也开启动态分辨率、GPU 解包、128 MB 顶点缓存、每帧纹理上传上限和管线预热（这些默认开启；下面的动态分辨率开关可以关闭调节器）。原始是之前运行最好的设置，同样开启了这套优化——Mali 均衡的区别在于 360p 低配预设和 30 帧锁定。"),
+                        + "Equilibrado Mali apart is the 30 fps lock and pipeline warm-up back on, and it keeps the "
+                        + "resolution you picked (360p only with the Torradeira preset).",
+                        "三组针对本设备的设置组合。Mali 均衡适合 Mali-G57：30 帧、动态分辨率、GPU 纹理解包、128 MB 顶点缓存、每帧纹理上传上限，并重新开启管线预热。极低是同样的低配预设，如今也开启动态分辨率、GPU 解包、128 MB 顶点缓存、每帧纹理上传上限和管线预热（这些默认开启；下面的动态分辨率开关可以关闭调节器）。原始是之前运行最好的设置，同样开启了这套优化——Mali 均衡的区别在于 30 帧锁定和重新开启管线预热，而且它会保持你选择的分辨率（仅在极低模式下为 360p）。"),
                 new String[] {tr("Original", "原始"), tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）"),
                         tr("Torradeira (360p)", "极低（360p）")},
                 this::optProfile, v -> {
@@ -541,8 +542,19 @@ final class SettingsMenu {
     }
 
     private void applyOptProfile(int v) {
-        if (v == 1 || v == 2) setLowEnd(2);  // (360p; the brightness goes to 20 when it was 0)
-        else setLowEnd(0);  // (puts back the resolution and frame rate you had)
+        // Equilibrado Mali is NOT the Toaster preset any more (2026-12-05: Eai picked the Mali profile
+        // and 540p base resolution, and the game still booted 360p — setLowEnd(2) here forced
+        // resolution_360 over his explicit 540p choice, and the two settings wrote the same keys
+        // with no coordination, so whichever he touched last won silently). The profile is the 30 fps
+        // lock + the bundle + warm-up back on; it keeps the resolution the player picked (360p if
+        // they never changed it). Torradeira (v == 2) still applies the low-end preset, 360p included.
+        // If the preset flag is on but the resolution is no longer the preset's (an explicit pick
+        // since), the preset is off in fact: clear the flag so the toggle and the row agree.
+        if (v == 2) setLowEnd(2);  // (360p; the brightness goes to 20 when it was 0)
+        else if (v == 1) {
+            String presetRes = lowEnd() == 2 ? "resolution_360" : lowEnd() == 1 ? "resolution_540" : "";
+            if (lowEnd() != 0 && !presetRes.equals(chosen(RESOLUTIONS))) ini.set("low_end", null);
+        } else setLowEnd(0);  // (puts back the resolution and frame rate you had)
         ini.set("opt_profile", v == 1 ? "mali" : v == 2 ? "torradeira" : "original");
         put("no_shadows", true);
         put("fast_textures", true);
@@ -663,13 +675,28 @@ final class SettingsMenu {
         header(tr("Resolution", "分辨率"));
         note(tr("The game's 3D resolution. On the handheld console it's 1280x720; docked, 1920x1080. Higher: sharper, "
                         + "and more work for the GPU.", "掌机模式下游戏以 1280×720 绘制，底座模式为 1920×1080。提高分辨率画面更清晰，GPU 负载也更高。"));
-        exclusive(tr("Base resolution", "基础分辨率"),
+        // An explicit base resolution (not exclusive(): the low-end preset owns the resolution, so
+        // the pick also turns the preset off — otherwise a 540p pick while Toaster was on left
+        // low_end=2 behind, and the next profile/Toaster tap forced 360p back, so the choice never
+        // stuck across a restart (2026-12-05, Eai). Clearing the flag here, without restoring (the
+        // resolution just picked IS the choice), makes it stick; the preset can still be picked
+        // deliberately from the Performance mode row or the Optimization page.
+        choice(tr("Base resolution", "基础分辨率"),
                 tr("The resolution the game renders at in handheld mode, without turning on docked mode. 540p is for weak "
                         + "phones, 360p for the weakest (menus and text get softer too). With Fullscreen fit it keeps the screen's shape (16:10: "
                         + "1280x800, 1600x1000, 1920x1200). Takes effect on the next start.", "不开底座模式时游戏的渲染分辨率。540p 适合性能较弱的手机，360p 适合最弱的机器（菜单文字也会变模糊）。配合全屏适配会按屏幕比例调整（16:10 屏为 1280×800、1600×1000、1920×1200）。下次启动生效。"),
                 new String[] {tr("720p (1280x720, the game's)", "720p（1280×720，游戏默认）"), "360p (640x360)", "540p (960x540)",
                         "900p (1600x900)", "1080p (1920x1080)"},
-                new String[] {null, "resolution_360", "resolution_540", "resolution_900", "resolution_1080"});
+                () -> {
+                    String c = chosen(RESOLUTIONS);
+                    for (int i = RESOLUTIONS.length - 1; i > 0; i--)
+                        if (RESOLUTIONS[i].equals(c)) return i;
+                    return 0;
+                },
+                v -> {
+                    choose(RESOLUTIONS, v == 0 ? "" : RESOLUTIONS[v]);
+                    if (lowEnd() != 0) ini.set("low_end", null);
+                });
         exclusive(tr("Aspect ratio", "宽高比"),
                 tr("The shape of the picture on your screen. 16:9 is the game's own, with black bars on a screen of "
                         + "another shape. The forced shapes stretch the game's picture (at once). Fullscreen fit renders the "

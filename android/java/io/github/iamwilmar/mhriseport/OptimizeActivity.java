@@ -180,7 +180,7 @@ public final class OptimizeActivity extends Activity {
         TextView notes = text(tr(
                 "Equilibrado Mali (30 FPS) (recommended on this GPU): 30 fps, dynamic resolution (the load steps down to 0.75x/0.50x when the frame rate stays low), GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload budget, and pipeline warm-up back on. 60 fps is not offered on a Mali-G57: the log shows 25 fps average and 1% low of 9-15 at 60 fps on.\n\n"
                         + "Equilibrado 540p: the middle step between Toaster 360p and 720p, with fast textures off, so the picture is sharper and darker areas grain less. The dark, grainy look of Toaster is mostly the 360p upscaled to a wide screen, with fast textures and no shadows or filtering — it is the cost of the frame rate, not a bug in the game.\n\n"
-                        + "Torradeira (360p): the plain low-end preset — 360p, no shadows, fast textures, 30 fps — now also with dynamic resolution, GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload budget and pipeline warm-up on. They are on by default; the Dynamic FPS button below turns the governor off. Equilibrado Mali is the same, plus single-thread pipelines off so warm-up can run. It is what the settings menu's Toaster switch does.\n\n"
+                        + "Torradeira (360p): the plain low-end preset — 360p, no shadows, fast textures, 30 fps — now also with dynamic resolution, GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload budget and pipeline warm-up on. They are on by default; the Dynamic FPS button below turns the governor off. Equilibrado Mali keeps the resolution you picked — 360p only with the Toaster preset — plus single-thread pipelines off so warm-up can run.\n\n"
                         + "Original: no shadows, fast textures, no GPU read-back, 30 fps; the optimization bundle (dynamic resolution, GPU unswizzle, 128 MB vertex cache, upload budget, warm-up) on by default. In the logs, textures as ASTC froze the game for seconds and the CPU clock boost overheated the phone.\n\n"
                         + "Shadows: they draw the scene twice, so they cost both the GPU and the CPU (15-22 fps on this GPU).\n\n"
                         + "Dynamic resolution: when the frame rate stays below 25 for 5 seconds the load steps down to 0.75x (30 fps cap), and to 0.50x (shadows off) below 20; it only steps back up above 28 for 10 seconds. Heat steps it down the same way. RE6 has no live resolution control (its render size is fixed at start, unlike MH Rise), so this steps the render load instead — the resolution itself is chosen by the profile, for the next start.\n\n"
@@ -189,7 +189,7 @@ public final class OptimizeActivity extends Activity {
                         + "Shader cache: it is what keeps new shaders from stuttering. Clear it only if it is corrupt. Pipeline cache: the driver cache (~67 MB) is saved in the background, at most every 10 min on Mali; clearing it only makes the next start rebuild it.",
                 "Mali 均衡（30 帧）（这块 GPU 推荐）：30 帧、动态分辨率（帧率持续偏低时负载降至 0.75 倍/0.50 倍），GPU 纹理解包，128 MB 顶点缓存、每帧纹理上传上限，并重新开启管线预热。Mali-G57 上不提供 60 帧：日志显示平均 25 帧，1% 最低帧为 9-15。\n\n"
                         + "均衡 540p：360p 与 720p 之间的中间档，关闭快速纹理，画面更清晰，暗部颗粒更少。极低模式画面发暗、有颗粒，主要是 360p 放大到宽屏、快速纹理且无阴影和滤波造成的，是帧率的代价，不是游戏本身的问题。\n\n"
-                        + "极低（360p）：纯粹的低配预设——360p、无阴影、快速纹理、30 帧，如今也开启动态分辨率、GPU 解包、128 MB 顶点缓存、每帧纹理上传上限和管线预热。这些默认开启；下面的动态帧率按钮可以关闭调节器。Mali 均衡与之相同，另有关闭单线程管线以便预热运行。与设置菜单里的极低开关相同。\n\n"
+                        + "极低（360p）：纯粹的低配预设——360p、无阴影、快速纹理、30 帧，如今也开启动态分辨率、GPU 解包、128 MB 顶点缓存、每帧纹理上传上限和管线预热。这些默认开启；下面的动态帧率按钮可以关闭调节器。Mali 均衡保持你选择的分辨率（仅在极低模式下为 360p），另有关闭单线程管线以便预热运行。\n\n"
                         + "原始：关闭阴影，快速纹理，不回读 GPU，30 帧；优化套件（动态分辨率、GPU 解包、128 MB 顶点缓存、上传上限、预热）默认开启。日志显示，ASTC 纹理会让游戏卡住好几秒，CPU 频率提升会让手机过热。\n\n"
                         + "阴影：会把场景绘制两次，因此 GPU 和 CPU 都会受影响（这块 GPU 上为 15-22 帧）。\n\n"
                         + "动态分辨率：帧率持续 5 秒低于 25 时负载降至 0.75 倍（限制 30 帧），低于 20 时降至 0.50 倍（关闭阴影）；只有高于 28 持续 10 秒才回升。过热时同样会降低。RE6 没有实时分辨率控制（渲染尺寸在启动时固定，与 MH Rise 不同），所以这里降低的是渲染负载，分辨率由配置决定，下次启动生效。\n\n"
@@ -198,7 +198,7 @@ public final class OptimizeActivity extends Activity {
                         + "着色器缓存：它能避免新着色器造成卡顿。仅在缓存损坏时清除。管线缓存：驱动缓存（约 67 MB）在后台保存，Mali 上最多每 10 分钟一次；清除后下次启动会重新生成。",
                 "Equilibrado Mali (30 FPS) (recomendado nesta GPU): 30 FPS, resolução dinâmica (a carga cai para 0,75x/0,5x quando o FPS fica baixo), unswizzle de texturas na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro, e pré-aquecimento de pipelines de volta. 60 FPS não é oferecido num Mali-G57: o log mostra média de 25 FPS e 1% low de 9-15 com 60 FPS ligado.\n\n"
                         + "Equilibrado 540p: o meio-termo entre Torradeira 360p e 720p, com texturas rápidas desligadas, então a imagem fica mais nítida e as áreas escuras granuladas diminuem. O visual escuro e granulado da Torradeira é, em grande parte, o 360p ampliado para a tela larga, com texturas rápidas e sem sombras nem filtragem — é o custo do FPS, não um bug do jogo.\n\n"
-                        + "Torradeira (360p): o preset simples de baixo desempenho — 360p, sem sombras, texturas rápidas, 30 FPS — agora também com resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento de pipelines ligado. Eles ficam ligados por padrão; o botão de FPS dinâmico abaixo desliga o governador. Equilibrado Mali é o mesmo, mais o single-thread de pipelines desligado para o pré-aquecimento rodar. É o mesmo que o interruptor Torradeira do menu de configurações.\n\n"
+                        + "Torradeira (360p): o preset simples de baixo desempenho — 360p, sem sombras, texturas rápidas, 30 FPS — agora também com resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento de pipelines ligado. Eles ficam ligados por padrão; o botão de FPS dinâmico abaixo desliga o governador. O Equilibrado Mali mantém a resolução que você escolheu — 360p só com o preset Torradeira — mais o single-thread de pipelines desligado para o pré-aquecimento rodar.\n\n"
                         + "Original: sem sombras, texturas rápidas, sem leitura de volta da GPU, 30 FPS; o conjunto de otimização (resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload, pré-aquecimento) ligado por padrão. Nos logs, texturas em ASTC travaram o jogo por segundos e o boost de clock da CPU esquentou o celular.\n\n"
                         + "Sombras: desenham a cena duas vezes, então pesam na GPU e na CPU (15-22 FPS nesta GPU).\n\n"
                         + "Resolução dinâmica: quando o FPS fica abaixo de 25 por 5 segundos a carga cai para 0,75x (trava em 30 FPS), e para 0,5x (sombras desligadas) abaixo de 20; só volta a subir acima de 28 por 10 segundos. O calor faz cair do mesmo jeito. O RE6 não tem controle de resolução ao vivo (o tamanho da renderização é fixado na inicialização, diferente do MH Rise), então isto reduz a carga de renderização — a resolução em si é escolhida pelo perfil, para a próxima inicialização.\n\n"
@@ -418,18 +418,22 @@ public final class OptimizeActivity extends Activity {
     // The profile for a Mali-G57: 30 fps (60 is not sustainable: 25 fps average, GPU ~35 ms/frame), the dynamic
     // FPS governor, GPU texture unswizzle, a 128 MB vertex cache, and pipeline warm-up back on (single-thread
     // pipelines off — it was on in the log's mhr.ini and it disables warm-up and async pipelines entirely).
-    // The resolution is the Toaster's 360p (low_end = 2, like the settings menu's Toaster switch) — this profile
-    // is the approved "Equilibrado Mali (30 FPS)". If a pipeline build crashes the driver with warm-up back on,
+    // The resolution is the player's explicit choice, NOT the Toaster's 360p any more (2026-12-05: this
+    // forced 360p over a 540p choice made on the other screen, so it never stuck) — this profile is the
+    // approved "Equilibrado Mali (30 FPS)". If a pipeline build crashes the driver with warm-up back on,
     // the skip list in Settings > Performance can turn single-thread pipelines back on.
     private void mali() {
         Ini ini = new Ini(data);
         ini.set("opt_profile", "mali");
-        saveLowEndPrev(ini);
-        ini.set("low_end", "2");
-        ini.setOn("resolution_1080", false);
-        ini.setOn("resolution_900", false);
-        ini.setOn("resolution_540", false);
-        ini.setOn("resolution_360", true);
+        // The resolution is the player's explicit choice, not the preset's (2026-12-05: picking
+        // this profile forced 360p over a 540p choice made on the other screen, so it never stuck;
+        // see SettingsMenu.applyOptProfile). The profile is the 30 fps lock + the bundle +
+        // warm-up back on. If the low-end preset is on but the resolution is no longer the
+        // preset's, the preset is off in fact: clear the flag. The brightness lift stays for the
+        // 360p picture only (it belongs to the Toaster preset).
+        String preset = "2".equals(ini.get("low_end")) ? "resolution_360"
+                : "1".equals(ini.get("low_end")) ? "resolution_540" : null;
+        if (preset != null && !ini.on(preset)) ini.set("low_end", null);
         ini.setOn("no_shadows", true);
         ini.setOn("60fps", false);
         ini.setOn("fps_30", true);
@@ -449,7 +453,7 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("no_fsr", false);
         ini.setOn("no_async_shaders", false);
         ini.setOn("async_present", false);
-        toasterBrightness(ini);
+        if (ini.on("resolution_360")) toasterBrightness(ini);
         doneMessage = tr("Mali settings restored: 30 fps, dynamic resolution, GPU unswizzle, 128 MB vertex cache, warm-up back on.",
                 "已恢复 Mali 设置：30 帧、动态分辨率、GPU 解包、128 MB 顶点缓存，并重新开启预热。",
                 "Configurações Mali restauradas: 30 FPS, resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, pré-aquecimento de volta.");
