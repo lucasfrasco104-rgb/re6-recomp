@@ -9,6 +9,7 @@
 #include <android/log.h>
 #include <android/window.h>
 #include <android_native_app_glue.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -34,12 +35,13 @@
 #include "nnsdk/rutas.h"
 #include "nnsdk/ini.h"
 
-// (2026-12-05) Declaración directa, sin #include "nnsdk/nvn/commands.h": ese encabezado arrastra
-// objects.h/state.h -> vk.h -> <volk.h>, y este archivo se compila en el objetivo `nier`, que no
-// tiene el include de volk (solo `nnsdk` lo tiene). Incluirlo rompía el build con
-// "fatal error: 'volk.h' file not found" (builds #27/#28). La función vive en libnnsdk.so, ya
-// cargada en el proceso cuando esto corre, así que la declaración basta.
-namespace nvn { void save_pipeline_cache_now(); }
+// (2026-12-05) Sin #include "nnsdk/nvn/commands.h": ese encabezado arrastra objects.h/state.h ->
+// vk.h -> <volk.h>, y este archivo se compila en el objetivo `nier`, que no tiene el include de
+// volk (solo `nnsdk` lo tiene) — incluirlo rompía el build con "fatal error: 'volk.h' file not
+// found" (builds #27/#28). Y la declaración directa tampoco basta: `nier` no enlaza libnnsdk.so,
+// así que el linker rechazó el símbolo ("undefined symbol", build #31). Por eso el guardado al
+// salir se resuelve en vivo con dlsym() (ver pump, abajo): libnnsdk.so ya está cargada cuando la
+// activity se cierra; si no se encuentra, simplemente no se guarda.
 
 namespace {
 
@@ -850,8 +852,14 @@ void on_cmd(android_app* app, int32_t cmd) {
     fflush(stdout);
     // (2026-12-05) Last chance to save the driver pipeline cache: the periodic save is every 10 min on
     // Mali, and whatever was created since the last one would be compiled again next session. The device
-    // is still alive here; the save is synchronous and bounded (~1 s for ~70 MB).
-    nvn::save_pipeline_cache_now();
+    // is still alive here; the save is synchronous and bounded (~1 s for ~70 MB). Resolved with dlsym()
+    // on the already-loaded libnnsdk.so (RTLD_NOLOAD: no se carga nada nuevo): `nier` doesn't link
+    // libnnsdk.so, so a direct call fails at link time (build #31). If the symbol isn't there, the
+    // save is just skipped — same as before this feature.
+    if (void* nnsdk = dlopen("libnnsdk.so", RTLD_NOW | RTLD_NOLOAD)) {
+        if (const auto save_cache = reinterpret_cast<void (*)()>(dlsym(nnsdk, "re6_save_pipeline_cache_now")))
+            save_cache();
+    }
     if (g_crash_log_drain) g_crash_log_drain();
     _exit(0);
 }
