@@ -45,6 +45,6 @@ jobs:
         run: bash tools/build_apk.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: re6port
-          path: build/re6port.apk
+          name: RE6-Recomp
+          path: build/RE6-Recomp.apk
           if-no-files-found: error

@@ -41,5 +41,5 @@ jobs:
         with:
           tag_name: build-${{ github.run_number }}
           name: "Versão #${{ github.run_number }}"
-          files: "**/*.apk" # Encontra e anexa qualquer arquivo .apk gerado
+          files: "build/RE6-Recomp.apk" # Um só APK, sempre com o mesmo nome
           
