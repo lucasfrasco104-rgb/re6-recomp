@@ -2677,16 +2677,22 @@ private:
     // veces por frame. El perfil por draw (prof_mark) solo mide 1 de cada kProfileEvery frames y el tirón del selector de
     // personaje (1,5 s en un envío del 4-11) cayó en uno sin medir: no se sabía en qué se iba. Cada LoadTimer suma su
     // tiempo exclusivo (sin el de los que se anidan dentro) en load_run_; al acabar cada envío del juego (run), si pasa de
-    // kSlowRunMs y hay registro, sale "envío lento" con el desglose ordenado y el resto sin medir; profile_frame da lo del
-    // periodo ("perfil cargas").
+    // 40 ms sale "envío lento" con el desglose ordenado y el resto sin medir (antes: 50 ms y solo con registro); profile_frame
+    // da lo del periodo ("perfil cargas"). El resto que quedaba sin medir (el loop de comandos, begin()/finish(), la espera
+    // al replay de vk_defer y la espera al fence) tiene sus propios timers (kLdDraw, kLdBeginFinish, kLdDefer, kLdFence),
+    // así que el "resto sin medir" ya solo cubre lo que de verdad no se mide (apply_astc_results, preload_mirrors,
+    // return_linear_textures, publish_virtual_pool).
     enum LoadKind {
         kLdUpload, kLdDeswizzle, kLdImage, kLdView, kLdMirrorNew, kLdMirrorCheck, kLdMirrorCopy, kLdShader, kLdPipeline,
-        kLdWarm, kLdBindless, kLdOverlay, kLdFramebuffer, kLdSampler, kLdReap, kLdGpuWait, kLdSubmit, kLdKinds
+        kLdWarm, kLdBindless, kLdOverlay, kLdFramebuffer, kLdSampler, kLdReap, kLdGpuWait, kLdSubmit,
+        kLdDraw, kLdDefer, kLdFence, kLdBeginFinish, kLdKinds
     };
     static constexpr const char* kLoadNames[kLdKinds] = {
         "subidas de texturas (sin el deswizzle)", "deswizzle", "imágenes nuevas", "vistas nuevas", "espejos nuevos",
         "revisión de espejos", "copia a espejos", "shaders traducidos", "pipelines del driver", "precalentado (tomar)",
-        "bindless", "overlays", "framebuffers", "samplers", "liberar lo retirado", "espera a la GPU", "vkQueueSubmit"};
+        "bindless", "overlays", "framebuffers", "samplers", "liberar lo retirado", "espera a la GPU", "vkQueueSubmit",
+        "loop de comandos (draws, estado…)", "espera al replay (vk_defer)", "espera al fence (fence_cv)",
+        "begin/finish (resto)"};
     static constexpr double kSlowRunMs = 50;
     struct LoadProf {
         uint64_t ns[kLdKinds] = {}, n[kLdKinds] = {}, bytes[kLdKinds] = {};
@@ -2896,6 +2902,9 @@ void Executor::wait_all() {
 
 void Executor::begin() {
     if (recording_) return;
+    // (2026-12-05) El resto de begin() sin medir antes (staging, reset del command buffer, barreras, clears…):
+    // los LoadTimer anidados (kLdGpuWait, kLdReap) se excluyen solos por child_ns.
+    LoadTimer begin_timer(*this, kLdBeginFinish);
     InFlight& f = inflight_[cur_];
     {
         LoadTimer timer(*this, kLdGpuWait);
@@ -2996,12 +3005,18 @@ void Executor::finish() { finish(false); }
 
 void Executor::finish(bool wait) {
     if (!recording_) return;
+    // (2026-12-05) Igual que en begin(): lo de finish() que no tenía timer (end_render_pass, flush_clears,
+    // vkEndCommandBuffer, el reset del fence…) va aquí; kLdDefer, kLdFence y kLdSubmit, anidados, se excluyen.
+    LoadTimer finish_timer(*this, kLdBeginFinish);
     end_render_pass();
     flush_clears(nullptr);  // borrados diferidos: presentar (otro command buffer) o la CPU pueden leer la textura
     readback_pending_ = NVN_FLAG("use_return") || any_cpu_reads_;  // las copias de lectura de este envío, al principio del siguiente
     if (inflight_[cur_].work_stamps)
         vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, inflight_[cur_].queries, kStampsPerSlot - 1);
-    vk_defer::finish();  // every queued call made before the command buffer ends
+    {
+        LoadTimer defer_timer(*this, kLdDefer);
+        vk_defer::finish();  // every queued call made before the command buffer ends
+    }
     vkEndCommandBuffer(cmd_);
     InFlight& f = inflight_[cur_];
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -3012,7 +3027,10 @@ void Executor::finish(bool wait) {
         // Reiniciar un fence sí necesita que nadie lo use a la vez (esperarlo, no). Ya está señalado (begin()
         // esperó este contexto) y no está en vuelo, así que no entra nadie nuevo y quien quede sale enseguida.
         std::unique_lock lock(fence_mutex_);
-        fence_cv_.wait(lock, [&] { return f.waiters == 0; });
+        {
+            LoadTimer fence_timer(*this, kLdFence);
+            fence_cv_.wait(lock, [&] { return f.waiters == 0; });
+        }
         vkResetFences(c->device, 1, &f.fence);
     }
     VkResult r;
@@ -3783,6 +3801,10 @@ bool Executor::run(const std::vector<const CommandList*>& lists) {
                    staging_bytes0 = g_staging_new_bytes.load(std::memory_order_relaxed),
                    staging_reused0 = g_staging_reused.load(std::memory_order_relaxed);
     const uint64_t draws0 = draws_, dispatches0 = dispatches_;
+    // Tramos por draw de este envío (prof_section_us_ se acumula hasta profile_frame): si el frame se midió
+    // (prof_timing_, 1 de cada 8), el delta es el desglose por draw de este envío lento.
+    uint64_t prof_sections0[6];
+    memcpy(prof_sections0, prof_section_us_, sizeof prof_sections0);
     // CPU de este hilo y cambios de contexto: si el envío dura mucho más que su CPU, estuvo esperando (cerrojos, el
     // kernel) o le quitaron el núcleo (involuntarios: otros hilos en los núcleos grandes, p. ej. los de carga del juego).
     timespec cpu0{};
@@ -3820,9 +3842,12 @@ bool Executor::run(const std::vector<const CommandList*>& lists) {
     if (!NVN_FLAG("no_mirrors_at_start")) preload_mirrors();
     run_lists_ = &lists;  // la mirada adelante de los render passes (scan_pass) recorre lo que queda
     run_serial_++;
-    for (cur_list_ = 0; cur_list_ < lists.size(); cur_list_++)
-        for (cur_index_ = 0; cur_index_ < lists[cur_list_]->commands.size(); cur_index_++)
-            apply(lists[cur_list_]->commands[cur_index_]);
+    {
+        LoadTimer draw_timer(*this, kLdDraw);
+        for (cur_list_ = 0; cur_list_ < lists.size(); cur_list_++)
+            for (cur_index_ = 0; cur_index_ < lists[cur_list_]->commands.size(); cur_index_++)
+                apply(lists[cur_list_]->commands[cur_index_]);
+    }
     run_lists_ = nullptr;
     if (!virtual_writes_.empty() && !publish_virtual_pool(nullptr, nullptr, Visibility::Submission)) cpu_publication_ok_ = false;
     finish();
@@ -3830,6 +3855,7 @@ bool Executor::run(const std::vector<const CommandList*>& lists) {
     const uint64_t run_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     prof_run_us_ += run_ns / 1000;
     frame_run_ns_ += run_ns;
+    g_drop_stats.draws.fetch_add(draws_ - draws0, std::memory_order_relaxed);  // para el log de ritmo (draws/frame)
     LoadProf& p = load_run_;
     p.protect_ns = nnsdk::watch::protect_ns() - protect_ns0;
     p.protects = nnsdk::watch::protects() - protects0;
@@ -3838,18 +3864,30 @@ bool Executor::run(const std::vector<const CommandList*>& lists) {
     p.staging_bytes = g_staging_new_bytes.load(std::memory_order_relaxed) - staging_bytes0;
     p.staging_reused = g_staging_reused.load(std::memory_order_relaxed) - staging_reused0;
     const bool slow = run_ns >= kSlowRunMs * 1e6;
-    if (slow && log_state_) {
+    // (2026-12-05) Sin la trava de verbose_log y a 40 ms (antes: 50 ms y solo con registro, y el log de 15:49
+    // lo tenía apagado, así que ningún envío lento salió nunca): un envío lento sin esta línea no se puede
+    // diagnosticar. 40 ms es el mismo umbral del log de ritmo y del peor envío guardado abajo.
+    if (run_ns >= 40'000'000) {
         timespec cpu1{};
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu1);
         rusage ru1{};
         getrusage(RUSAGE_THREAD, &ru1);
         const double cpu_ms = (cpu1.tv_sec - cpu0.tv_sec) * 1e3 + (cpu1.tv_nsec - cpu0.tv_nsec) / 1e6;
         int nice_now = getpriority(PRIO_PROCESS, static_cast<id_t>(gettid()));
+        // Las 6 secciones de prof_mark de este envío, si el frame se midió (1 de cada 8): si no se midió,
+        // la cadena queda vacía y la línea sale igual que antes.
+        char draw_sections[320] = "";
+        if (prof_timing_)
+            snprintf(draw_sections, sizeof draw_sections,
+                     "; draw (ms, frame medido): texturas %.1f, pipeline %.1f, descriptores %.1f, estado %.1f, vértices %.1f, dibujo %.1f",
+                     (prof_section_us_[0] - prof_sections0[0]) / 1e6, (prof_section_us_[1] - prof_sections0[1]) / 1e6,
+                     (prof_section_us_[2] - prof_sections0[2]) / 1e6, (prof_section_us_[3] - prof_sections0[3]) / 1e6,
+                     (prof_section_us_[4] - prof_sections0[4]) / 1e6, (prof_section_us_[5] - prof_sections0[5]) / 1e6);
         NVN_LOG("envío lento: %.0f ms (CPU del hilo %.0f ms, %ld cambios de contexto voluntarios y %ld involuntarios, "
-                "nice %d; frame %llu, %zu listas, %llu draws, %llu dispatches): %s\n",
+                "nice %d; frame %llu, %zu listas, %llu draws, %llu dispatches): %s%s\n",
                 run_ns / 1e6, cpu_ms, ru1.ru_nvcsw - ru0.ru_nvcsw, ru1.ru_nivcsw - ru0.ru_nivcsw, nice_now,
                 static_cast<unsigned long long>(frame_), lists.size(), static_cast<unsigned long long>(draws_ - draws0),
-                static_cast<unsigned long long>(dispatches_ - dispatches0), load_summary(p, run_ns).c_str());
+                static_cast<unsigned long long>(dispatches_ - dispatches0), load_summary(p, run_ns).c_str(), draw_sections);
     }
     if (run_ns >= 40'000'000) {  // para el log de ritmo (window.cpp), siempre
         std::lock_guard lock(g_drop_stats.slow_mutex);
@@ -13341,6 +13379,12 @@ void queue_present(Window& w, int index) { g_submit_queue.present(w, index); }
 void release_command_list(CommandList* list) { g_submit_queue.release(list); }
 
 void save_pipeline_cache_now() { g_executor.save_cache_now(); }
+
+// (2026-12-05) Envoltura C para android_main.cpp: el objetivo `nier` no enlaza libnnsdk.so, así
+// que el linker rechaza la llamada directa ("undefined symbol: nvn::save_pipeline_cache_now()",
+// build #31). android_main.cpp la busca con dlsym() cuando la activity se cierra; si no está,
+// simplemente no se guarda. Nombre C para no depender del mangling de C++.
+extern "C" void re6_save_pipeline_cache_now() { save_pipeline_cache_now(); }
 
 void next_frame() {
     g_drop_stats.run_ns.fetch_add(g_executor.frame_run_ns_, std::memory_order_relaxed);
