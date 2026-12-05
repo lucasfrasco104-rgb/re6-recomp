@@ -41,15 +41,20 @@ final class SettingsMenu {
     // The menu's colours: a theme (System > Menu colours), set by applyTheme before anything is drawn. The names are
     // roles: PANEL the window, ROW a row, EDGE the outlines, GOLD the accent (values, the selected tab), CREAM the text,
     // DIM the help, RED and GREEN two more accents; INK the text on an accent fill
-    static int PANEL = 0xF00A121C, ROW = 0xFF111D2B, EDGE = 0xFF2F6FB8, GOLD = 0xFF7CC4FF, CREAM = 0xFFEAF2FC,
-            DIM = 0xFF8FA2B8, RED = 0xFF5DB0FF, GREEN = 0xFF3E9E8A;
+    // Slim dark glass (2026-12-05): the panel is 60% opaque and the rows 65%, so the game shows
+    // through clearly instead of a solid slab; the glass is tinted light blue (a navy-blue panel,
+    // a light-blue accent) in all 3 themes — Graphite keeps its grey bones with a steel-blue accent,
+    // Teal keeps its teal with a bluer cyan accent. The text keeps a stronger soft shadow (see text())
+    // so it still reads over a bright scene. Only PANEL and ROW carry alpha — the accents stay solid.
+    static int PANEL = 0x990E1C30, ROW = 0xA612233D, EDGE = 0xFF5B9BE6, GOLD = 0xFF7CC4FF, CREAM = 0xFFEAF2FC,
+            DIM = 0xFF9FB6CC, RED = 0xFF5DB0FF, GREEN = 0xFF3E9E8A;
     static final int INK = 0xFF06101A;
     static final String THEME_KEY = "theme";
     // Dark glass, as the touch controls: Midnight blue (the default), Graphite, Teal
     private static final int[][] THEMES = {
-        {0xF00A121C, 0xFF111D2B, 0xFF2F6FB8, 0xFF7CC4FF, 0xFFEAF2FC, 0xFF8FA2B8, 0xFF5DB0FF, 0xFF3E9E8A},
-        {0xF0121416, 0xFF1C1F23, 0xFF4A5560, 0xFFB8C6D4, 0xFFEDEFF2, 0xFF98A0A8, 0xFF8FA0B0, 0xFF5E9E7A},
-        {0xF0081A1A, 0xFF0F2626, 0xFF2A8C8A, 0xFF6EE0D8, 0xFFE6F6F4, 0xFF8CB0AC, 0xFF3CC8C0, 0xFF5EA86E}};
+        {0x990E1C30, 0xA612233D, 0xFF5B9BE6, 0xFF7CC4FF, 0xFFEAF2FC, 0xFF9FB6CC, 0xFF5DB0FF, 0xFF3E9E8A},
+        {0x99141A22, 0xA61E242E, 0xFF5A7BA6, 0xFF9CC8FF, 0xFFEDEFF2, 0xFF9DB4C8, 0xFF8FA0B0, 0xFF5E9E7A},
+        {0x990A1E22, 0xA6102A30, 0xFF3A9AB0, 0xFF7CD8E8, 0xFFE6F6F4, 0xFF93B8C4, 0xFF3CC8C0, 0xFF5EA86E}};
 
     static int theme(android.content.Context context) {
         int t = context.getSharedPreferences(PREFS, 0).getInt(THEME_KEY, 0);
@@ -109,11 +114,11 @@ final class SettingsMenu {
         // top bar: the title, where you are, and the X; under it the tabs, then a fine accent line
         LinearLayout top = new LinearLayout(activity);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(18), dp(10), dp(10), dp(4));
-        TextView title = text(tr("Settings", "设置"), 21, CREAM, true);
+        top.setPadding(dp(12), dp(8), dp(8), dp(4));
+        TextView title = text(tr("Settings", "设置"), 20, CREAM, true);
         sub = text("", 15, DIM, false);
         TextView close = text("✕", 20, CREAM, false);
-        close.setPadding(dp(14), dp(4), dp(14), dp(4));
+        close.setPadding(dp(10), dp(3), dp(10), dp(3));
         close.setBackground(plate(ROW, 1, 16));
         close.setOnClickListener(v -> dialog.dismiss());
         top.addView(title);
@@ -132,7 +137,7 @@ final class SettingsMenu {
         ini = new Ini(folder);
         sections = new LinearLayout(activity);
         sections.setOrientation(LinearLayout.HORIZONTAL);
-        sections.setPadding(dp(10), 0, dp(10), 0);
+        sections.setPadding(dp(8), 0, dp(8), 0);
         android.widget.HorizontalScrollView tabs = new android.widget.HorizontalScrollView(activity);
         tabs.setHorizontalScrollBarEnabled(false);
         tabs.addView(sections);
@@ -140,7 +145,7 @@ final class SettingsMenu {
         root.addView(rule(EDGE, 1));
         list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(18), dp(6), dp(18), dp(12));
+        list.setPadding(dp(12), dp(4), dp(12), dp(10));
         scroll = new ScrollView(activity);
         scroll.addView(list);
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -148,7 +153,7 @@ final class SettingsMenu {
         root.addView(rule(EDGE, 1));
         TextView foot = text(tr("Changes are saved at once · some need a restart (they say so) · long-press an empty spot "
                 + "to hide or show the touch controls", "设置即时保存 · 部分需重启生效（说明里会注明）· 长按画面空白处可隐藏 / 显示触屏按键"), 12, DIM, false);
-        foot.setPadding(dp(16), dp(6), dp(16), dp(8));
+        foot.setPadding(dp(12), dp(5), dp(12), dp(6));
         root.addView(foot);
         build();
 
@@ -157,7 +162,8 @@ final class SettingsMenu {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             DisplayMetrics m = activity.getResources().getDisplayMetrics();
-            w.setLayout(Math.min(dp(940), (int) (m.widthPixels * 0.94f)), (int) (m.heightPixels * 0.92f));
+            // Slim (2026-12-05): a narrower window (was 940 dp / 94%) so the game stays visible at the sides
+            w.setLayout(Math.min(dp(720), (int) (m.widthPixels * 0.88f)), (int) (m.heightPixels * 0.90f));
         }
     }
 
@@ -198,8 +204,8 @@ final class SettingsMenu {
             LinearLayout tab = new LinearLayout(activity);
             tab.setOrientation(LinearLayout.VERTICAL);
             tab.setGravity(Gravity.CENTER_HORIZONTAL);
-            TextView b = text(names[k], credits ? 13 : 15, on ? GOLD : (credits ? DIM : CREAM), on);
-            b.setPadding(dp(14), dp(10), dp(14), dp(8));
+            TextView b = text(names[k], credits ? 13 : 14, on ? GOLD : (credits ? DIM : CREAM), on);
+            b.setPadding(dp(10), dp(8), dp(10), dp(6));
             tab.addView(b);
             View bar = new View(activity);  // (the selected tab: an accent bar under it)
             bar.setBackgroundColor(on ? GOLD : Color.TRANSPARENT);
@@ -2302,9 +2308,9 @@ final class SettingsMenu {
     // ---- rows -----------------------------------------------------------------------------------------------------------
 
     private void header(String title) {
-        TextView t = text(title, 18, GOLD, true);
+        TextView t = text(title, 17, GOLD, true);
         t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(dp(4), dp(16), 0, dp(4));
+        t.setPadding(dp(4), dp(10), 0, dp(3));
         list.addView(t);
         View line = rule(EDGE, 1);
         list.addView(line);
@@ -2312,7 +2318,7 @@ final class SettingsMenu {
 
     private void note(String s) {
         TextView t = text(s, 13, DIM, false);
-        t.setPadding(dp(4), dp(6), dp(4), dp(2));
+        t.setPadding(dp(4), dp(4), dp(4), dp(2));
         list.addView(t);
     }
 
@@ -2320,7 +2326,7 @@ final class SettingsMenu {
     // wants to read as one in every theme). Used by the Optimization page's Toaster warning.
     private void warn(String s) {
         TextView t = text("⚠  " + s, 13, 0xFFF2C94C, true);
-        t.setPadding(dp(14), dp(10), dp(14), dp(10));
+        t.setPadding(dp(10), dp(8), dp(10), dp(8));
         t.setBackground(plate(ROW, 1, 2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2343,18 +2349,18 @@ final class SettingsMenu {
         outer.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        olp.setMargins(0, dp(4), 0, 0);
+        olp.setMargins(0, dp(3), 0, 0);
         outer.setLayoutParams(olp);
         outer.setBackground(plate(ROW, 1, 2));
         LinearLayout r = new LinearLayout(activity);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(14), dp(10), dp(8), dp(10));
+        r.setPadding(dp(10), dp(7), dp(6), dp(7));
         TextView t = text(title, 16, CREAM, false);
         r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         value.setPadding(dp(8), 0, dp(8), 0);
         r.addView(value);
         final TextView helpText = text(help, 13, DIM, false);
-        helpText.setPadding(dp(14), 0, dp(14), dp(10));
+        helpText.setPadding(dp(10), 0, dp(10), dp(7));
         helpText.setVisibility(View.GONE);
         TextView q = text("?", 15, GOLD, true);
         q.setGravity(Gravity.CENTER);
@@ -2363,7 +2369,7 @@ final class SettingsMenu {
         ring.setStroke(dp(1), EDGE);
         q.setBackground(ring);
         q.setOnClickListener(x -> helpText.setVisibility(helpText.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
-        r.addView(q, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        r.addView(q, new LinearLayout.LayoutParams(dp(26), dp(26)));
         outer.addView(r);
         outer.addView(helpText);
         return outer;
@@ -2402,11 +2408,11 @@ final class SettingsMenu {
         root.setBackground(plate(PANEL, 2, 0));
         LinearLayout top = new LinearLayout(activity);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(16), dp(8), dp(8), dp(8));
+        top.setPadding(dp(12), dp(6), dp(6), dp(6));
         TextView t = text("◆  " + title, 18, GOLD, true);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         TextView close = text("✕", 20, CREAM, false);
-        close.setPadding(dp(12), dp(2), dp(12), dp(2));
+        close.setPadding(dp(10), dp(2), dp(10), dp(2));
         close.setBackground(plate(ROW, 1, 16));
         close.setOnClickListener(v -> d.dismiss());
         top.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -2416,13 +2422,13 @@ final class SettingsMenu {
         root.addView(rule(GREEN, 1));
         LinearLayout items = new LinearLayout(activity);
         items.setOrientation(LinearLayout.VERTICAL);
-        items.setPadding(dp(10), dp(6), dp(10), dp(10));
+        items.setPadding(dp(8), dp(4), dp(8), dp(8));
         for (int i = 0; i < options.length; i++) {
             final int k = i;
             final boolean on = i == current;
             LinearLayout r = new LinearLayout(activity);
             r.setGravity(Gravity.CENTER_VERTICAL);
-            r.setPadding(dp(14), dp(12), dp(14), dp(12));
+            r.setPadding(dp(10), dp(9), dp(10), dp(9));
             r.setBackground(on ? gold() : plate(ROW, 1, 2));
             TextView name = text((on ? "◆  " : "") + options[i], 16, on ? INK : CREAM, on);
             r.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -2444,7 +2450,7 @@ final class SettingsMenu {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             DisplayMetrics m = activity.getResources().getDisplayMetrics();
-            w.setLayout(Math.min(dp(460), (int) (m.widthPixels * 0.6f)), ViewGroup.LayoutParams.WRAP_CONTENT);
+            w.setLayout(Math.min(dp(400), (int) (m.widthPixels * 0.56f)), ViewGroup.LayoutParams.WRAP_CONTENT);
         }
         d.show();
     }
@@ -2453,7 +2459,7 @@ final class SettingsMenu {
     private GradientDrawable gold() {
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] {GOLD, EDGE});
         g.setStroke(dp(1), CREAM);
-        g.setCornerRadius(dp(8));
+        g.setCornerRadius(dp(6));
         return g;
     }
 
@@ -2662,7 +2668,7 @@ final class SettingsMenu {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fill);
         d.setStroke(dp(strokeDp), EDGE);
-        d.setCornerRadius(dp(Math.max(radiusDp, 6)));  // (rounded glass)
+        d.setCornerRadius(dp(Math.max(radiusDp, 4)));  // (rounded glass, tighter than before)
         return d;
     }
 
@@ -2671,6 +2677,9 @@ final class SettingsMenu {
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * scale);
         t.setTextColor(color);
+        // Stronger soft shadow: the glass is more see-through now (60% panel), so the text needs
+        // a darker halo to read over a bright game scene behind it
+        t.setShadowLayer(dp(2), 0, dp(1), 0xCC000000);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }
