@@ -45,6 +45,30 @@ files included). Do not assume — verify in the code before changing anything.
   (Maxwell → IR → SPIR-V) has no precision control for arithmetic —
   half precision is not an available lever here.
 
+## Memory (Android LMK)
+
+- The game does not crash from memory — Android kills it. Log 51: the
+  process grew 1772 → 2792 MB in one session (GPU textures 46 → 402 MB,
+  views 25 → 531, framebuffers 10 → 218); the previous session was
+  LMK-killed at 2002 MB. The LMK is the enemy, not the crash.
+- Monitor native heap usage. Free unused assets/textures between loading
+  screens. Avoid memory leaks. Treat any unbounded cache or growth as a
+  bug until proven otherwise.
+
+## Threads (ARM Big.LITTLE)
+
+- Thread pinning already exists in `runtime/src/nnsdk/os.cpp`
+  (`refresh_critical_threads`, `sched_setaffinity`; kill-switches
+  `<data>/no_affinity` and `<data>/pin_always`). NvnSubmit runs on the 2
+  fastest cores, NvnRecord off them.
+- The guest main thread does NOT go to the A76 cores on 2+6 chips —
+  deliberate, with measured precedent (G99 item 4). Do not move a
+  critical thread to a big core without measured evidence.
+- A lock-free rewrite was investigated (G99 item 3) and found no real
+  stall (`pipelines` in NvnSubmit 0 ms, no `vkDeviceWaitIdle`) — do not
+  rewrite locks without a measured stall. Avoid mutex/lock contention
+  inside the frame loop.
+
 ## ABI & reverse engineering
 
 - Preserve exact struct sizes, field offsets and alignment
@@ -54,6 +78,19 @@ files included). Do not assume — verify in the code before changing anything.
   Do not block the UI thread.
 - Keep `CMakeLists.txt` and `tools/build_apk.sh` compatible with
   headless CI / GitHub Actions builds.
+
+## Paths (Android persistence)
+
+- App-internal files go to `getFilesDir()`: touch images
+  (`Controls.java:207`), `carpeta.txt` (`DriverActivity.java:272`,
+  `SetupActivity.java:515/528`), drivers / `Lossless.dll`
+  (`Drivers.java:37/41`), `ultimo_arranque.txt`
+  (`SetupActivity.java:109`), `reframework` (`GameActivity.java:77`).
+- Game data — saves, logs, caches, mods (`mhr.ini`, `log.txt`,
+  `pipelines_estado.bin`) — lives in the `<data>` folder the user picks
+  at setup. The path is stored in `carpeta.txt` inside `getFilesDir()`.
+  Never a fixed console path.
+- No SDL2 here — `SDL_AndroidGetInternalStoragePath()` does not apply.
 
 ## Verification
 
