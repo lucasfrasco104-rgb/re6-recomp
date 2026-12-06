@@ -110,30 +110,68 @@ final class Ini {
     // deletes the marker, so the next start applies the defaults again — that is the point of
     // "defaults". On a known Mali GPU it also applies the Equilibrado Mali profile itself (low_end
     // 1, 540p, 30 fps — the same Mali every profile picker writes, never 360p any more) when no
-    // profile was ever chosen (no opt_profile key yet); on other GPUs it only turns the bundle on
-    // and leaves the resolution and frame rate the player had. The GPU is only known after the
-    // first game start (gpu.txt), so on a very first run the Mali profile applies on the next
-    // start, once the GPU is known.
+    // profile was ever chosen (no opt_profile key yet) and no low-end preset is on; on other GPUs
+    // it only turns the bundle on and leaves the resolution and frame rate the player had. The GPU
+    // is only known after the first game start (gpu.txt), so on a very first run the Mali profile
+    // applies on the next start, once the GPU is known.
+    // Before applying the Mali profile it snapshots what the profile is about to replace
+    // (resolution, frame rate, fast textures, brightness) in low_end_prev_*, the same keys
+    // SettingsMenu.saveLowEndPrev writes — so turning the preset off later puts back what the
+    // player had (2026-12-06: before this the migration wrote low_end=1 with no snapshot, and
+    // turning it off restored nothing). Only when no snapshot exists yet.
+    // v2 (2026-12-06): LSFG frame generation on by default (the single biggest visible FPS lever:
+    // the display can show ~60 fps from a 30 fps base; the input feel stays at the base FPS).
+    // It writes lsfg = 1 only when the ini doesn't name the switch and no <dados>/lsfg file
+    // exists — an explicit 0/1 (HUD "Frame gen" row, Drivers import) is never overridden, and
+    // turning it off in the HUD keeps working (it writes lsfg = 0).
     static void applyMaliDefaults(File folder, boolean maliGpu) {
         if (folder == null) return;
         Ini ini = new Ini(folder);
-        if (ini.get("opt_defaults_v1") != null) return;
-        applyBundle(ini);
-        if (maliGpu) {
-            ini.setOn("60fps", false);
-            ini.setOn("fps_30", true);
-            if (ini.get("opt_profile") == null) {
-                ini.set("low_end", "1");
-                ini.setOn("resolution_1080", false);
-                ini.setOn("resolution_900", false);
-                ini.setOn("resolution_540", true);
-                ini.setOn("resolution_360", false);
-                ini.setOn("no_shadows", false);
-                ini.setOn("fast_textures", false);
-                ini.set("opt_profile", "mali");
+        if (ini.get("opt_defaults_v1") == null) {
+            applyBundle(ini);
+            if (maliGpu) {
+                // The Mali profile below replaces the player's resolution and frame rate: snapshot
+                // them FIRST, before any write in this block, so turning the preset off later puts
+                // back what the player had (2026-12-06: before this the migration wrote low_end=1
+                // with no snapshot at all, and turning it off restored nothing). The same keys
+                // SettingsMenu.saveLowEndPrev writes, and only when no snapshot exists yet.
+                boolean freshProfile = ini.get("opt_profile") == null && ini.get("low_end") == null;
+                if (freshProfile && ini.get("low_end_prev_res") == null && ini.get("low_end_prev_fps") == null) {
+                    ini.set("low_end_prev_res", chosen(ini, RESOLUTIONS));
+                    ini.set("low_end_prev_fps", chosen(ini, FPS_CAPS));
+                    ini.set("low_end_prev_fast", ini.on("fast_textures") ? "1" : "0");
+                    ini.set("low_end_prev_bright", ini.get("color_brightness"));
+                }
+                ini.setOn("60fps", false);
+                ini.setOn("fps_30", true);
+                if (freshProfile) {
+                    ini.set("low_end", "1");
+                    ini.setOn("resolution_1080", false);
+                    ini.setOn("resolution_900", false);
+                    ini.setOn("resolution_540", true);
+                    ini.setOn("resolution_360", false);
+                    ini.setOn("no_shadows", false);
+                    ini.setOn("fast_textures", false);
+                    ini.set("opt_profile", "mali");
+                }
             }
+            ini.set("opt_defaults_v1", "1");
         }
-        ini.set("opt_defaults_v1", "1");
+        if (ini.get("opt_defaults_v2") == null) {
+            if (ini.get("lsfg") == null && !new File(folder, "lsfg").exists()) ini.set("lsfg", "1");
+            ini.set("opt_defaults_v2", "1");
+        }
+    }
+
+    // The resolution / frame-rate cap the player has now ("" when none is chosen — the same ""
+    // SettingsMenu.chosen returns), for the low-end snapshot above: the highest one on wins.
+    private static final String[] RESOLUTIONS = {"resolution_360", "resolution_540", "resolution_900", "resolution_1080"};
+    private static final String[] FPS_CAPS = {"fps_20", "fps_25", "fps_30", "fps_40", "fps_45", "60fps", "fps_90", "fps_120", "fps_144"};
+
+    private static String chosen(Ini ini, String[] keys) {
+        for (int i = keys.length - 1; i >= 0; i--)
+            if (ini.on(keys[i])) return keys[i];
+        return "";
     }
 
     // Everything back to the defaults: the ini goes, and so do the old empty files of the given switches.

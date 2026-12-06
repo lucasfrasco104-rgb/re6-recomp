@@ -172,14 +172,21 @@ private:
 FrameGen g_framegen;
 
 uint32_t FrameGen::swapchain_images(const VkSurfaceCapabilitiesKHR& caps) {
+    // (2026-12-05: con LSFG apagado se pedían 6 imágenes — 4 + kMaxExtra — y el driver daba 7, solo
+    // por si el generador se encendía en mitad de la sesión. 7 imágenes de 2290x1080 son ~70 MB y más
+    // latencia de present, sin que nadie las use. Con LSFG apagado bastan 3 (las del presentador,
+    // kPresentSlots en window.cpp). Encenderlo después reconstruye el swapchain (window.cpp:
+    // prerotate_off cambia con el interruptor y follow_native_window pone rebuild), así que al
+    // encenderlo vuelve a pedir las 6. El intervalo de presentación 2 a 30 fps ya lo pone el ritmo
+    // por software de present() (33,3 ms por frame), no hace falta tocarlo aquí.)
     uint32_t n = 3;
     const std::string dll = find_dll();
     if (!dll.empty()) {
         n = 4 + kMaxExtra;
         NVN_LOG("lsfg: hay %s: swapchain de %u imágenes (los frames generados y el real van seguidos)\n", dll.c_str(), n);
-    } else if (Motion::available()) {  // (the built-in generator needs no DLL: it can be turned on any time)
+    } else if (NVN_FLAG("lsfg")) {  // (el generador propio no necesita DLL, pero solo si está encendido)
         n = 4 + kMaxExtra;
-        NVN_LOG("lsfg: sin Lossless.dll, generador propio disponible: swapchain de %u imágenes\n", n);
+        NVN_LOG("lsfg: generador propio encendido: swapchain de %u imágenes\n", n);
     }
     return caps.maxImageCount ? std::min(n, caps.maxImageCount) : n;
 }

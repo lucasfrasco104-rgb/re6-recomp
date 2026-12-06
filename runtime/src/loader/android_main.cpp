@@ -31,6 +31,7 @@
 #include "loader/crash.h"
 #include "loader/run.h"
 #include "nnsdk/host.h"
+#include "nnsdk/nvn/commands.h"
 #include "nnsdk/rutas.h"
 #include "nnsdk/ini.h"
 
@@ -841,6 +842,10 @@ void on_cmd(android_app* app, int32_t cmd) {
     // destructors under the game's threads, which then abort on destroyed mutexes and the log shows a crash.
     fprintf(stdout, "[android] activity closed by Android: the game ends here\n");
     fflush(stdout);
+    // (2026-12-05) Last chance to save the driver pipeline cache: the periodic save is every 10 min on
+    // Mali, and whatever was created since the last one would be compiled again next session. The device
+    // is still alive here; the save is synchronous and bounded (~1 s for ~70 MB).
+    nvn::save_pipeline_cache_now();
     if (g_crash_log_drain) g_crash_log_drain();
     _exit(0);
 }

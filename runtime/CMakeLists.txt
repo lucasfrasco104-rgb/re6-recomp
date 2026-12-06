@@ -51,6 +51,7 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/astc.cpp
   src/nnsdk/nvn/driver.cpp
   src/nnsdk/nvn/perf_hint.cpp
+  src/nnsdk/nvn/vsync.cpp
   src/nnsdk/nvn/game_tweaks.cpp
   src/nnsdk/nvn/buffer.cpp
   src/nnsdk/nvn/device.cpp

@@ -90,6 +90,11 @@ public final class OptimizeActivity extends Activity {
         data = readData();
         game = readGameFolder();
         found = data != null ? DumpScanner.load(data) : null;
+        // (2026-12-06, Step 0 do patch nos arquivos do jogo) Inventário do RomFS em
+        // <dados>/romfs-inventario.txt, numa thread de fundo: antes do HIDE, então roda mesmo
+        // quando esta tela está oculta e o jogo arranca direto.
+        new Thread(() -> RomfsInventory.write(data, game, found != null ? found.romfs : null),
+                "RomfsInventario").start();
         // Mali detection from <data>/gpu.txt (written by the runtime): only a known Mali GPU counts — before
         // the first start the GPU is unknown and nothing is hidden.
         GpuInfo gpu = GpuInfo.read(data);

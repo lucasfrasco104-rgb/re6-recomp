@@ -1059,6 +1059,18 @@ void nvn::present(Window& w, int index) {
         // Con frames de más de 20 ms se despierta 2 ms antes (FIFO pone el resto). A 60, en `next`: un frame de menos de
         // 16,7 ms le cuenta al juego como uno entero y lo aceleraría un poco.
         const auto early = std::chrono::milliseconds(period_ns > 20'000'000 ? 2 : 0);
+        // VSync (vsync.cpp, Choreographer): acerca `next` a la rejilla del vsync del display. El ritmo
+        // se acumula periodo a periodo y se descoloca del vsync real; el present caía a veces un vsync
+        // tarde. El ajuste es como mucho medio vsync y no cambia la cadencia (33,3 ms a 30 fps siguen
+        // siendo cada dos vsyncs a 60 Hz). Sin medida del vsync, nada cambia.
+        if (const int64_t vp = nvn::vsync_period_ns(); vp > 0) {
+            const int64_t last = nvn::vsync_last_ns();
+            const int64_t target = next.time_since_epoch().count();
+            if (last > 0 && target >= last) {
+                const int64_t snapped = last + ((target - last + vp / 2) / vp) * vp;
+                next = clock::time_point(std::chrono::nanoseconds(snapped));
+            }
+        }
         auto now = clock::now();
         if (now < next - early) {
             WaitTimer timer{g_show_waits.pacing};

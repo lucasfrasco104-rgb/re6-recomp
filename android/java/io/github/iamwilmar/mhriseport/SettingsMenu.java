@@ -571,6 +571,11 @@ final class SettingsMenu {
         ini.set("low_end", v == 0 ? null : String.valueOf(v));
         if (v == 0) {
             restoreLowEndPrev();
+            // Turning the preset off leaves the player's own resolution and frame rate back:
+            // that is the Original profile, so the marker says so too (2026-12-06: before this
+            // it stayed "torradeira"/"mali" and the Optimization page kept showing that card as
+            // active after the preset was off). applyOptProfile(0) sets it again at the end.
+            ini.set("opt_profile", "original");
         } else {
             choose(RESOLUTIONS, v == 2 ? "resolution_360" : "resolution_540");
             if (SLOW_CAPS.contains(chosen(FPS_CAPS)))
