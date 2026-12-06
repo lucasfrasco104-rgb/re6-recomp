@@ -114,14 +114,6 @@ bool make_buffer(SightProbe& p) {
     return true;
 }
 
-// What was drawn `d` deep is this far along the view (0: nothing drawn there, or behind the camera)
-float sight_depth_to_distance(float d, float a, float b) {
-    const float den = d - a;
-    if (std::fabs(den) < 1e-9f) return 0.0f;
-    const float w = b / den;
-    return w > 0.0f && std::isfinite(w) ? w : 0.0f;
-}
-
 float distance_of(float d, float a, float b) { return sight_depth_to_distance(d, a, b); }
 
 float value_at(const SightProbe& p, int slot) {
@@ -131,6 +123,17 @@ float value_at(const SightProbe& p, int slot) {
 }
 
 }  // namespace
+
+// What was drawn `d` deep is this far along the view (0: nothing drawn there, or behind the camera).
+// FORA do namespace anónimo acima: o executor (executor.cpp) chama-a como nvn::sight_depth_to_distance, e dentro
+// do anónimo tinha linkage interno — o build #72 falhou no link ("undefined symbol") por isso. O M1 original
+// (f7682a1) tinha o mesmo defeito latente.
+float sight_depth_to_distance(float d, float a, float b) {
+    const float den = d - a;
+    if (std::fabs(den) < 1e-9f) return 0.0f;
+    const float w = b / den;
+    return w > 0.0f && std::isfinite(w) ? w : 0.0f;
+}
 
 const SightReader* sight_reader() { return g_reader.setup() ? &g_reader : nullptr; }
 

@@ -23,6 +23,7 @@
 #include <functional>
 #include <array>
 #include <future>
+#include <list>
 #include <map>
 #include <optional>
 #include <set>
@@ -2548,6 +2549,52 @@ private:
     // Deswizzle em lote por frame (upload()): bytes de deswizzle de CPU neste frame, e o frame deles.
     uint64_t deswizzle_frame_ = 0;
     size_t deswizzle_bytes_ = 0;
+    // Caché do resultado do deswizzle (P1-2, 2026-12-05): o deswizzle de CPU de um nível depende só dos seus bytes
+    // (a huella que upload() já calcula) e da sua disposição (o Swizzle de layout.cpp só lê width_blocks,
+    // height_blocks, depth, block_height_gobs, block_depth, row_gobs e o bpb); quando a imagem se recria
+    // (retire → ensure_image cria outra), o nível voltava a ser deswizzleado inteiro embora os bytes do jogo não
+    // tivessem mudado — a huella por nível (level_full_hash) só vale para a imagem atual (level_hash_image). Aqui
+    // fica o resultado linear, com teto (32 MB, LRU): uma textura convertida uma vez não se converte de novo.
+    // <datos>/no_deswizzle_cache (live): como antes, sem caché. Só o deswizzle de CPU atual (não upload_v1, não
+    // linear, não o da GPU); o custo da cópia da caché para o staging é um memcpy, muito menor que o deswizzle.
+    struct DeswizzleKey {
+        uint64_t hash = 0;
+        uint32_t width_blocks = 0, height_blocks = 0, depth = 0, block_height_gobs = 0, block_depth = 0, row_gobs = 0,
+                 bpb = 0;
+        bool operator==(const DeswizzleKey&) const = default;
+    };
+    struct DeswizzleKeyHash {
+        size_t operator()(const DeswizzleKey& k) const {
+            uint64_t h = k.hash;
+            const auto mix = [&h](uint64_t v) {
+                h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            };
+            mix(k.width_blocks);
+            mix(k.height_blocks);
+            mix(k.depth);
+            mix(k.block_height_gobs);
+            mix(k.block_depth);
+            mix(k.row_gobs);
+            mix(k.bpb);
+            return static_cast<size_t>(h);
+        }
+    };
+    struct DeswizzleEntry {
+        std::vector<uint8_t> bytes;  // lineal, linear_size bytes
+        size_t zeros = 0;            // trozos de 16 bytes todo ceros (para la detección de ASTC inválida)
+        std::list<DeswizzleKey>::iterator lru;
+    };
+    static constexpr size_t kDeswizzleCacheBytes = 32ull << 20;
+    static constexpr size_t kDeswizzleCacheEntries = 1024;
+    static constexpr size_t kDeswizzleCacheMin = 16ull << 10;  // por baixo disto o deswizzle é barato: não vale a pena
+    std::mutex deswizzle_cache_mutex_;
+    std::unordered_map<DeswizzleKey, DeswizzleEntry, DeswizzleKeyHash> deswizzle_cache_;
+    std::list<DeswizzleKey> deswizzle_cache_lru_;
+    size_t deswizzle_cache_bytes_ = 0;
+    uint64_t prof_deswizzle_cache_hits_ = 0, prof_deswizzle_cache_hit_bytes_ = 0, prof_deswizzle_cache_miss_ = 0,
+             prof_deswizzle_cache_miss_bytes_ = 0;
+    bool deswizzle_cache_lookup(const DeswizzleKey& key, size_t size, std::vector<uint8_t>& out, size_t& zeros);
+    void deswizzle_cache_insert(const DeswizzleKey& key, const uint8_t* bytes, size_t size, size_t zeros);
     uint64_t prof_warm_taken_ = 0, prof_warm_waits_ = 0;
     std::optional<PipelineBuild> warm_take(uint64_t h, bool* building = nullptr);
     PipelineBuild await_pipeline(const PipelineFuture& build);
@@ -5011,6 +5058,54 @@ bool Executor::decode_level(Texture& t, const LevelLayout& lv, const uint8_t* bl
     return true;
 }
 
+// P1-2: um acerto copia o resultado para `out` (o chamador leva-o para o staging) e conta-o; um falhanço conta-o
+// também, para o perfil dizer quantos níveis se pouparam. O mutex é só para o mapa/lista: upload() só corre no
+// hilo do executor, mas o deswizzle em si corre em workers (row_pool) e nada aqui pode assumir um só hilo.
+bool Executor::deswizzle_cache_lookup(const DeswizzleKey& key, size_t size, std::vector<uint8_t>& out, size_t& zeros) {
+    std::lock_guard lock(deswizzle_cache_mutex_);
+    auto it = deswizzle_cache_.find(key);
+    if (it == deswizzle_cache_.end()) {
+        prof_deswizzle_cache_miss_++;
+        prof_deswizzle_cache_miss_bytes_ += size;
+        return false;
+    }
+    out = it->second.bytes;
+    zeros = it->second.zeros;
+    deswizzle_cache_lru_.erase(it->second.lru);
+    deswizzle_cache_lru_.push_front(key);
+    it->second.lru = deswizzle_cache_lru_.begin();
+    prof_deswizzle_cache_hits_++;
+    prof_deswizzle_cache_hit_bytes_ += out.size();
+    return true;
+}
+
+void Executor::deswizzle_cache_insert(const DeswizzleKey& key, const uint8_t* bytes, size_t size, size_t zeros) {
+    if (size > kDeswizzleCacheBytes) return;  // nunca caberia: nem tentar
+    std::lock_guard lock(deswizzle_cache_mutex_);
+    if (auto it = deswizzle_cache_.find(key); it != deswizzle_cache_.end()) {
+        deswizzle_cache_lru_.erase(it->second.lru);
+        deswizzle_cache_bytes_ -= it->second.bytes.size();
+        deswizzle_cache_.erase(it);
+    }
+    while (!deswizzle_cache_lru_.empty() &&
+           (deswizzle_cache_bytes_ + size > kDeswizzleCacheBytes || deswizzle_cache_.size() >= kDeswizzleCacheEntries)) {
+        const DeswizzleKey& old = deswizzle_cache_lru_.back();
+        auto it = deswizzle_cache_.find(old);
+        if (it != deswizzle_cache_.end()) {
+            deswizzle_cache_bytes_ -= it->second.bytes.size();
+            deswizzle_cache_.erase(it);
+        }
+        deswizzle_cache_lru_.pop_back();
+    }
+    DeswizzleEntry e;
+    e.bytes.assign(bytes, bytes + size);
+    e.zeros = zeros;
+    deswizzle_cache_lru_.push_front(key);
+    e.lru = deswizzle_cache_lru_.begin();
+    deswizzle_cache_bytes_ += size;
+    deswizzle_cache_.emplace(key, std::move(e));
+}
+
 void Executor::upload(Texture& t) {
     if (!t.storage || !t.image) return;
     ++texture_events_;
@@ -5065,6 +5160,7 @@ void Executor::upload(Texture& t) {
     if (virtual_pool || native_astc || t.astc) issues.resize(slots);
     if (t.desc.flags & 0x20) t.mapped_levels.resize(slots);
     const bool upload_v1 = NVN_FLAG("upload_v1");
+    const bool deswizzle_cache = !NVN_FLAG("no_deswizzle_cache");  // P1-2 (<datos>/no_deswizzle_cache: sem caché)
     bool any_level_done = false;  // a level of this texture was really uploaded in this call (see below)
     bool deferred_any = false;   // a level was left for the next frame: the texture stays dirty
     for (uint32_t layer = 0; layer < std::min(L.layers, t.layers); layer++) {
@@ -5073,6 +5169,11 @@ void Executor::upload(Texture& t) {
             const size_t linear_size = size_t{lv.width_blocks} * bpb * lv.height_blocks * lv.depth;
             const uint8_t* src = t.storage + layer * L.layer_size + lv.offset;
             const size_t index = size_t{layer} * level_count + level;
+            // P1-2: o resultado do deswizzle deste nível, se já estiver na caché (a lookup é no bloco da huella).
+            uint64_t level_hash = 0;
+            bool cached_hit = false;
+            size_t cached_zeros = 0;
+            static thread_local std::vector<uint8_t> cached_level;
             if (t.owns_level(index)) continue;
             const bool backed = !virtual_pool || pool->covers(size_t(t.desc.offset) + size_t{layer} * L.layer_size + lv.offset, lv.size);
             if (!t.mapped_levels.empty()) t.mapped_levels[index].backed = backed;
@@ -5096,6 +5197,15 @@ void Executor::upload(Texture& t) {
                 if (comparable && hash == t.level_full_hash[index]) continue;
                 t.level_full_hash[index] = hash;
                 if (partial) t.full_check_until = frame_ + 8;
+                level_hash = hash;
+                // P1-2: um nível com os mesmos bytes e a mesma disposição deswizzleia igual; se o resultado já
+                // está na caché, não se deswizzleia de novo (nem se conta no orçamento do frame, abaixo).
+                if (deswizzle_cache && !L.linear && !upload_v1 && linear_size >= kDeswizzleCacheMin &&
+                    linear_size <= kDeswizzleCacheBytes) {
+                    const DeswizzleKey key{hash, lv.width_blocks, lv.height_blocks, lv.depth, lv.block_height_gobs,
+                                           lv.block_depth, lv.row_gobs, bpb};
+                    cached_hit = deswizzle_cache_lookup(key, linear_size, cached_level, cached_zeros);
+                }
             }
             // Descomprimida en la CPU (t.bcn): los bloques van primero a una memoria de paso, y lo que llega a la GPU son
             // los texels (decode_level, más abajo)
@@ -5112,7 +5222,7 @@ void Executor::upload(Texture& t) {
             // e o primeiro nível de uma textura sem nada residente nunca é adiado (sem ele não haveria imagem
             // nenhuma). Isto fica antes das reservas de staging: um nível adiado não gasta staging. O hash
             // volta a 0 para o nível não ser dado como subido e voltar a tentar no próximo frame.
-            if (!L.linear && !gpu_rows && !t.bcn && NVN_FLAG("upload_budget")) {
+            if (!L.linear && !gpu_rows && !t.bcn && !cached_hit && NVN_FLAG("upload_budget")) {
                 if (deswizzle_frame_ != frame_) {
                     deswizzle_frame_ = frame_;
                     deswizzle_bytes_ = 0;
@@ -5160,20 +5270,33 @@ void Executor::upload(Texture& t) {
                     if (count_zeros) zeros += count_zero_chunks(row, size_t{lv.width_blocks} * bpb);
                 }
             } else if (!gpu_done) {
-                LoadTimer deswizzle_timer(*this, kLdDeswizzle, linear_size);
-                const size_t rows = size_t{std::max(lv.depth, 1u)} * lv.height_blocks;
-                const size_t row_bytes = std::max<size_t>(size_t{lv.width_blocks} * bpb, 1);
-                if (linear_size >= kParallelDeswizzleMin && rows > 1 && !NVN_FLAG("single_thread_upload")) {
-                    std::atomic<size_t> zero_total{0};
-                    const std::function<void(size_t, size_t)> fn = [&](size_t r0, size_t r1) {
-                        size_t z = 0;
-                        deswizzle_rows(lv, bpb, src, a.data, r0, r1, count_zeros ? &z : nullptr);
-                        if (z) zero_total.fetch_add(z, std::memory_order_relaxed);
-                    };
-                    row_pool().run(rows, std::max<size_t>(1, (64 << 10) / row_bytes), fn);
-                    zeros += zero_total.load(std::memory_order_relaxed);
+                if (cached_hit) {
+                    // P1-2: o resultado já estava na caché (mesmos bytes, mesma disposição): copiar, sem deswizzlear.
+                    memcpy(a.data, cached_level.data(), linear_size);
+                    if (count_zeros) zeros = cached_zeros;
                 } else {
-                    deswizzle_level(lv, bpb, src, a.data, count_zeros ? &zeros : nullptr);
+                    LoadTimer deswizzle_timer(*this, kLdDeswizzle, linear_size);
+                    const size_t rows = size_t{std::max(lv.depth, 1u)} * lv.height_blocks;
+                    const size_t row_bytes = std::max<size_t>(size_t{lv.width_blocks} * bpb, 1);
+                    if (linear_size >= kParallelDeswizzleMin && rows > 1 && !NVN_FLAG("single_thread_upload")) {
+                        std::atomic<size_t> zero_total{0};
+                        const std::function<void(size_t, size_t)> fn = [&](size_t r0, size_t r1) {
+                            size_t z = 0;
+                            deswizzle_rows(lv, bpb, src, a.data, r0, r1, count_zeros ? &z : nullptr);
+                            if (z) zero_total.fetch_add(z, std::memory_order_relaxed);
+                        };
+                        row_pool().run(rows, std::max<size_t>(1, (64 << 10) / row_bytes), fn);
+                        zeros += zero_total.load(std::memory_order_relaxed);
+                    } else {
+                        deswizzle_level(lv, bpb, src, a.data, count_zeros ? &zeros : nullptr);
+                    }
+                    // P1-2: guardar o resultado para a próxima vez que esta imagem se recrie (outra imagem, mesmos bytes).
+                    if (deswizzle_cache && !upload_v1 && linear_size >= kDeswizzleCacheMin &&
+                        linear_size <= kDeswizzleCacheBytes) {
+                        const DeswizzleKey key{level_hash, lv.width_blocks, lv.height_blocks, lv.depth,
+                                               lv.block_height_gobs, lv.block_depth, lv.row_gobs, bpb};
+                        deswizzle_cache_insert(key, a.data, linear_size, count_zeros ? zeros : 0);
+                    }
                 }
             }
             if (count_zeros) {
@@ -12790,6 +12913,23 @@ void Executor::profile_frame() {
             (unsigned long long)prof_audit_changes_,
             prof_full_hash_bytes_ / double(period) / 1048576.0, (unsigned long long)prof_watched_textures_);
     prof_audit_changes_ = prof_full_hash_bytes_ = 0;
+    if (prof_deswizzle_cache_hits_ || prof_deswizzle_cache_miss_) {
+        size_t cache_entries = 0;
+        unsigned long long cache_mb = 0;
+        {
+            std::lock_guard lock(deswizzle_cache_mutex_);
+            cache_entries = deswizzle_cache_.size();
+            cache_mb = deswizzle_cache_bytes_ >> 20;
+        }
+        NVN_LOG("perfil deswizzle: %llu levels da caché (%llu MB), %llu deswizzleados (%llu MB); caché %zu entradas, "
+                "%llu MB\n",
+                (unsigned long long)prof_deswizzle_cache_hits_,
+                (unsigned long long)(prof_deswizzle_cache_hit_bytes_ >> 20),
+                (unsigned long long)prof_deswizzle_cache_miss_,
+                (unsigned long long)(prof_deswizzle_cache_miss_bytes_ >> 20), cache_entries, cache_mb);
+    }
+    prof_deswizzle_cache_hits_ = prof_deswizzle_cache_hit_bytes_ = prof_deswizzle_cache_miss_ =
+        prof_deswizzle_cache_miss_bytes_ = 0;
     if (prof_astc_encoded_ || prof_astc_cached_ || prof_astc_empty_ || prof_astc_direct_ || prof_astc_deferred_ || prof_astc_applied_ ||
         prof_astc_gpu_)
         NVN_LOG("perfil astc: %llu levels encoded, %llu from the cache, %llu converted directly, %llu empty (not streamed in yet); "
