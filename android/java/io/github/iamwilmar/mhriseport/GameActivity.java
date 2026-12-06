@@ -203,6 +203,14 @@ public final class GameActivity extends NativeActivity implements TouchPad.Host 
     @Override
     protected void onCreate(Bundle state) {
         noteLastExit();  // (before the game starts and opens its log)
+        // The optimization bundle on by default (2026-12-05): an old mhr.ini doesn't name the new
+        // switches, and absent means off. One-time migration (Ini.applyMaliDefaults); this is the
+        // gate for players who hid the Optimize screen, so the game never starts without it.
+        File defaultsFolder = SettingsMenu.gameFolder(this);
+        if (defaultsFolder != null) {
+            GpuInfo defaultsGpu = GpuInfo.read(defaultsFolder);
+            Ini.applyMaliDefaults(defaultsFolder, defaultsGpu.known && defaultsGpu.vendor == 0x13B5);
+        }
         super.onCreate(state);
         motion = new Motion(this);
         SettingsMenu.applyTheme(this);  // (the menu colours, for every panel this activity shows)

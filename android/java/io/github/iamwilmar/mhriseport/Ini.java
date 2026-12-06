@@ -71,6 +71,71 @@ final class Ini {
         set(name, on ? "1" : null);
     }
 
+    // The optimization bundle, identical for every profile (2026-12-05: Eai wants all modes
+    // optimized equally — no more one mode at a time). It lives in ONE place now, so the
+    // profiles, the low-end preset and the first-run migration can never drift apart again:
+    // dynres_re6, gpu_unswizzle, vertex_cache_128, upload_budget, warmup_on_load,
+    // no_readback_copies, single_thread_pipelines off (warm-up can only run without it —
+    // request_warmup() is a no-op while single_thread_pipelines is on), and the switches
+    // that stay off (bc_astc, no_af, no_motion_blur, no_lens_flare, adpf_boost, no_fsr,
+    // no_async_shaders, async_present). What is NOT here on purpose: the resolution, the
+    // frame-rate cap, and Torradeira's visual cuts (no_shadows, fast_textures, brightness) —
+    // those are what define a profile, and only Torradeira has them.
+    static void applyBundle(Ini ini) {
+        ini.setOn("dynres_re6", true);
+        ini.setOn("gpu_unswizzle", true);
+        ini.setOn("vertex_cache_128", true);
+        ini.setOn("upload_budget", true);
+        ini.setOn("warmup_on_load", true);
+        ini.setOn("no_readback_copies", true);
+        ini.setOn("single_thread_pipelines", false);
+        ini.setOn("bc_astc", false);
+        ini.setOn("no_af", false);
+        ini.setOn("no_motion_blur", false);
+        ini.setOn("no_lens_flare", false);
+        ini.setOn("adpf_boost", false);
+        ini.setOn("no_fsr", false);
+        ini.setOn("no_async_shaders", false);
+        ini.setOn("async_present", false);
+    }
+
+    // The Mali optimization bundle, on by default (2026-12-05, Eai: "ative tudo isso"):
+    // applyBundle above. Before this, an old mhr.ini simply didn't name them, and absent
+    // means off in the runtime (ini.h) — so a player on the Torradeira preset ran with
+    // every one of them off (the 2026-12-05 14:13 log: dynres_re6 off, vertex_cache_128
+    // off, upload_budget off, 60fps on, in-game 22.6 fps).
+    // Runs once (opt_defaults_v1): after that, a switch the player turned off stays off, because
+    // the marker is already there — the Dynamic resolution switch in the Optimization page, for
+    // example, keeps working. "Restore defaults" in the settings menu deletes mhr.ini, which also
+    // deletes the marker, so the next start applies the defaults again — that is the point of
+    // "defaults". On a known Mali GPU it also applies the Equilibrado Mali profile itself (low_end
+    // 1, 540p, 30 fps — the same Mali every profile picker writes, never 360p any more) when no
+    // profile was ever chosen (no opt_profile key yet); on other GPUs it only turns the bundle on
+    // and leaves the resolution and frame rate the player had. The GPU is only known after the
+    // first game start (gpu.txt), so on a very first run the Mali profile applies on the next
+    // start, once the GPU is known.
+    static void applyMaliDefaults(File folder, boolean maliGpu) {
+        if (folder == null) return;
+        Ini ini = new Ini(folder);
+        if (ini.get("opt_defaults_v1") != null) return;
+        applyBundle(ini);
+        if (maliGpu) {
+            ini.setOn("60fps", false);
+            ini.setOn("fps_30", true);
+            if (ini.get("opt_profile") == null) {
+                ini.set("low_end", "1");
+                ini.setOn("resolution_1080", false);
+                ini.setOn("resolution_900", false);
+                ini.setOn("resolution_540", true);
+                ini.setOn("resolution_360", false);
+                ini.setOn("no_shadows", false);
+                ini.setOn("fast_textures", false);
+                ini.set("opt_profile", "mali");
+            }
+        }
+        ini.set("opt_defaults_v1", "1");
+    }
+
     // Everything back to the defaults: the ini goes, and so do the old empty files of the given switches.
     void reset(String[] oldFiles) {
         values.clear();

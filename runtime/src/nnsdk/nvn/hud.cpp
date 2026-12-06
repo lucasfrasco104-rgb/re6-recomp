@@ -52,9 +52,10 @@ uint32_t find_memory(uint32_t bits, VkMemoryPropertyFlags props) {
 
 constexpr uint32_t kW = 44, kH = 26;       // en píxeles del swapchain (1920x1080): solo el número, que no estorbe
 constexpr int32_t kX = 8, kY = 8;          // esquina superior izquierda
-// The overlay with its other lines: a box at most this big (scale-2 text, 12 x 20 pixels a character and a line)
-constexpr uint32_t kStatsW = 360, kStatsH = 170;
-constexpr int kStatsLine = 20, kStatsPad = 8, kStatsLines = 8;
+// The overlay with its other lines: a box at most this big (scale-2 text, 12 x 20 pixels a character and a line;
+// the FPS line is scale 3, and the dynamic resolution line makes nine lines at most)
+constexpr uint32_t kStatsW = 360, kStatsH = 210;
+constexpr int kStatsPad = 8, kStatsLines = 9;
 std::atomic<int> g_building{0};  // pipelines in the background threads (shader_queued / shader_done)
 // El panel de ajustes (ver hud.h): un cajón que sale del borde derecho, de un tercio del ancho de la pantalla y toda su
 // altura, con una fila por ajuste.
@@ -89,6 +90,7 @@ constexpr Glyph kFont[] = {
     {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}}, {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A}},
     {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}}, {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},
     {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
+    {',', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x04}}, {'x', {0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11}},
 };
 
 struct Rgba {
@@ -594,7 +596,8 @@ private:
             low_fps_ = sorted[at] > 0 ? static_cast<float>(1000.0 / sorted[at]) : 0.0f;
         }
     }
-    // The box: the FPS (in its colour) and each line that's on. bw, bh: the part of the buffer drawn.
+    // The box: the FPS (in its colour, bigger than the rest so it reads at a glance) and each line that's on.
+    // bw, bh: the part of the buffer drawn. Lines have their own scale (the FPS one is 3, the rest 2).
     void draw_stats(Rgba* px, bool bgra, uint32_t* bw, uint32_t* bh) {
         if (last_real_ - text_at_ > 250000000 || !text_at_) {
             text_at_ = last_real_;
@@ -603,6 +606,7 @@ private:
         struct Line {
             char text[40];
             Rgba color;
+            int scale = 2;
         };
         Line lines[kStatsLines];
         int n = 0;
@@ -611,7 +615,15 @@ private:
         if (generated_.empty()) snprintf(lines[n].text, sizeof lines[n].text, "%d FPS", std::min(shown_, 999));
         else snprintf(lines[n].text, sizeof lines[n].text, "%d FPS  %d REAL", std::min(shown_, 999),
                       static_cast<int>(reals_.size()));
+        lines[n].scale = 3;
         lines[n++].color = fps_color;
+        // The dynamic resolution governor (window.cpp, dynres_re6): which level the game is running at, so the
+        // player sees the picture is stepped down on purpose — and that the shadows are off while at 0,50x.
+        if (const int level = nvn::dynres_level(); level == 75 || level == 50) {
+            if (level == 50) snprintf(lines[n].text, sizeof lines[n].text, "DR 0,50x SEM SOMBRAS");
+            else snprintf(lines[n].text, sizeof lines[n].text, "DR 0,75x");
+            lines[n++].color = kWarn;
+        }
         if (!NVN_FLAG("no_hud_frametime")) {
             snprintf(lines[n].text, sizeof lines[n].text, "%.1f MS  1%% LOW %.0f", frame_ms_, low_fps_);
             lines[n++].color = kText;
@@ -648,20 +660,25 @@ private:
             snprintf(lines[n].text, sizeof lines[n].text, "DEBUG ON  SLOW");
             lines[n++].color = kBad;
         }
-        size_t longest = 0;
-        for (int k = 0; k < n; k++) longest = std::max(longest, strlen(lines[k].text));
-        const int w = std::min<int>(kStatsW, static_cast<int>(longest) * 12 - 2 + 2 * kStatsPad);
-        const int h = std::min<int>(kStatsH, n * kStatsLine + 2 * kStatsPad - 6);
+        size_t widest = 0;
+        int tall = 0;
+        for (int k = 0; k < n; k++) {
+            widest = std::max(widest, strlen(lines[k].text) * 6 * static_cast<size_t>(lines[k].scale));
+            tall += 7 * lines[k].scale + 6;  // (a line: its glyphs plus the gap to the next)
+        }
+        const int w = std::min<int>(kStatsW, static_cast<int>(widest) - 2 + 2 * kStatsPad);
+        const int h = std::min<int>(kStatsH, tall + 2 * kStatsPad - 6);
         const auto put = [&](int x, int y, Rgba c) {
             if (x < 0 || y < 0 || x >= w || y >= h) return;
             px[y * static_cast<int>(kStatsW) + x] = bgra ? Rgba{c.b, c.g, c.r, c.a} : c;
         };
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) put(x, y, kBack);
+        int y = kStatsPad;
         for (int k = 0; k < n; k++) {
+            const int scale = lines[k].scale;
             int x = kStatsPad;
-            const int y = kStatsPad + k * kStatsLine;
-            for (const char* s = lines[k].text; *s; s++, x += 12) {
+            for (const char* s = lines[k].text; *s; s++, x += 6 * scale) {
                 const Glyph* g = nullptr;
                 for (const Glyph& f : kFont)
                     if (f.c == *s) g = &f;
@@ -669,9 +686,10 @@ private:
                 for (int r = 0; r < 7; r++)
                     for (int b = 0; b < 5; b++)
                         if (g->rows[r] & (0x10 >> b))
-                            for (int yy = 0; yy < 2; yy++)
-                                for (int xx = 0; xx < 2; xx++) put(x + b * 2 + xx, y + r * 2 + yy, lines[k].color);
+                            for (int yy = 0; yy < scale; yy++)
+                                for (int xx = 0; xx < scale; xx++) put(x + b * scale + xx, y + r * scale + yy, lines[k].color);
             }
+            y += 7 * scale + 6;
         }
         *bw = static_cast<uint32_t>(w);
         *bh = static_cast<uint32_t>(h);

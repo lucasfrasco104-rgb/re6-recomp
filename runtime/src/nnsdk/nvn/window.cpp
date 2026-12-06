@@ -433,6 +433,24 @@ struct DynamicResolution {
 };
 DynamicResolution g_dynres;
 
+// RE6 dynamic resolution governor (2026-12-05, Mali-G57, ~25 fps with 60 fps on): RE6 has no ImageQualityRate
+// like MH Rise, so there is no live resolution to turn down — its render size is patched once at start
+// (re6_display.cpp) and its render targets are never reallocated mid-game. The levels below step the render
+// load down the way a resolution drop would, without touching a target: 0.75x caps the game at 30 fps (with
+// 60 fps on it asks for 60 and the GPU, at ~35 ms a frame, can't keep up) and uses smaller vertex-cache
+// generations (less to re-copy at each rotation); 0.50x also turns the shadows off until it recovers (the
+// shadow pass doubles the draw calls, and the executor can skip it live). Hysteresis, as in the approved
+// mockup: down to 0.75x below 25 fps for 5 s, to 0.50x below 20 fps for 5 s; up one level only above 28 fps
+// for 10 s. Heat (Android thermal headroom) forces the same steps down. Loading screens don't count: the
+// game asks for 60 fps there and the GPU is busy with the load, not the scene.
+// <datos>/dynres_re6 (live): on. Off: the menu cap as before, level 0. g_dynres_fps_cap is the cap the level
+// asks for (30 while stepped down, only when the menu asks for more than 30); g_dynres_level is what the HUD
+// and the executor read (commands.h).
+static std::atomic<int> g_dynres_fps_cap{0};
+static std::atomic<int> g_dynres_level{0};
+
+int fps_cap();  // below: the menu's FPS limit, live
+
 volatile float* game_quality_rate() {
     static const uint8_t* base = nnsdk::host().main_base;
     static const bool known = [] {
@@ -449,11 +467,98 @@ volatile float* game_quality_rate() {
     return renderer ? reinterpret_cast<volatile float*>(renderer + kRateField) : nullptr;
 }
 
+// The RE6 governor: 1-second windows of presents (this runs once per present). Loading screens don't count.
+// Down to 0.75x below 25 fps for 5 s, to 0.50x below 20 fps for 5 s; up one level only above 28 fps for 10 s.
+// Heat (thermal headroom >= 80% / 95% for 5 s) forces the same steps down; below 60% it stops forcing.
+static void governor_re6(bool loading) {
+    static auto window_start = std::chrono::steady_clock::now();
+    static int window_frames = 0;
+    static int slow25 = 0, slow20 = 0, fast28 = 0, hot80 = 0, hot95 = 0;
+    window_frames++;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - window_start < std::chrono::seconds(1)) return;
+    const double fps = window_frames / std::chrono::duration<double>(now - window_start).count();
+    window_start = now;
+    window_frames = 0;
+    if (loading) return;
+    const float heat = nvn::thermal_headroom();
+    if (fps < 25.0) slow25++;
+    else slow25 = 0;
+    if (fps < 20.0) slow20++;
+    else slow20 = 0;
+    if (fps > 28.0) fast28++;
+    else fast28 = 0;
+    if (heat >= 0.80f) hot80++;
+    else if (heat < 0.60f) hot80 = 0;
+    if (heat >= 0.95f) hot95++;
+    else if (heat < 0.60f) hot95 = 0;
+    int level = g_dynres_level.load(std::memory_order_relaxed);
+    if (level == 0) {
+        level = 100;  // just turned on: full quality until the first slow window
+        g_dynres_level.store(100, std::memory_order_relaxed);
+    }
+    int want = level;
+    const char* why = nullptr;
+    if (slow20 >= 5 || hot95 >= 5) {
+        want = 50;
+        why = slow20 >= 5 ? "fps abaixo de 20" : "calor acima de 95%";
+    } else if (slow25 >= 5 || hot80 >= 5) {
+        want = std::min(level, 75);
+        why = slow25 >= 5 ? "fps abaixo de 25" : "calor acima de 80%";
+    } else if (fast28 >= 10) {
+        want = level == 50 ? 75 : 100;
+        why = "fps acima de 28";
+    }
+    if (want != level) {
+        g_dynres_level.store(want, std::memory_order_relaxed);
+        slow25 = slow20 = fast28 = hot80 = hot95 = 0;
+        NVN_LOG("resolução dinâmica RE6: %.1f fps (%s), nível %.2fx -> %.2fx\n", fps, why, level / 100.0, want / 100.0);
+    }
+    // The FPS cap the level asks for: 30 while stepped down, but only when the menu asks for more than 30
+    // (with no menu cap, or a 30 cap, the game already targets 30 in play; capping would only slow the loads).
+    const int final_level = g_dynres_level.load(std::memory_order_relaxed);
+    g_dynres_fps_cap.store(final_level != 100 && fps_cap() > 30 ? 30 : 0, std::memory_order_relaxed);
+}
+
 // Desde el hilo que presenta, una vez por frame. period_ns: lo que dura un frame (el presupuesto).
-void dynamic_resolution(int64_t period_ns) {
+// loading: the game asks for 60 fps on its loading screens and 30 in play (game_max_fps, below).
+void dynamic_resolution(int64_t period_ns, bool loading) {
+    // Warm-up again after a load: the game just went from loading to playing, so the pipelines recorded
+    // during that load (and the ones the start-up warm-up didn't reach: it stops at kWarmMax) are built in
+    // the background, one at a time, before the player meets them in the area. <datos>/warmup_on_load
+    // (live), off by default; at most once a minute. Runs for any game, not only RE6.
+    {
+        static bool was_loading = false;
+        static auto last_warm = std::chrono::steady_clock::now() - std::chrono::minutes(2);
+        const auto now = std::chrono::steady_clock::now();
+        if (was_loading && !loading && NVN_FLAG("warmup_on_load") && now - last_warm >= std::chrono::minutes(1)) {
+            last_warm = now;
+            nvn::request_warmup();
+        }
+        was_loading = loading;
+    }
     DynamicResolution& d = g_dynres;
     volatile float* rate = game_quality_rate();
-    if (!rate) return;
+    if (!rate) {
+        // RE6 (and any game without MH Rise's ImageQualityRate): there is no live resolution to change, so
+        // the MH Rise path below would do nothing — the log's "resolución x1.000 (0 cambios)" is this case.
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            NVN_LOG("resolução dinâmica: RE6 não tem ImageQualityRate (só MH Rise): a resolução é a da inicialização; "
+                    "o governador (dynres_re6) baixa a carga de renderização em níveis 0,75x / 0,5x em vez de trocar a resolução\n");
+        }
+        if (!NVN_FLAG("dynres_re6")) {
+            if (g_dynres_level.load(std::memory_order_relaxed) != 0) {
+                g_dynres_level.store(0, std::memory_order_relaxed);
+                g_dynres_fps_cap.store(0, std::memory_order_relaxed);
+                NVN_LOG("resolução dinâmica RE6: desligada\n");
+            }
+            return;
+        }
+        governor_re6(loading);
+        return;
+    }
     const float now = *rate;
     if (now < 0.2f) {  // cargando (0,1): es del juego; al acabar pone 1,0 y se vuelve a empezar desde arriba
         d.level = 0;
@@ -553,12 +658,15 @@ void log_pace(const nvn::Window& w) {
     }
     if (slow || now - last_line >= std::chrono::seconds(60) || NVN_FLAG("perf_stats")) {  // (perf_stats: every 10 s)
         last_line = now;
+        // RE6 with the governor on: the level it is running at (1.00 / 0.75 / 0.50), not MH Rise's rate.
+        const double shown_rate = NVN_FLAG("dynres_re6") && nvn::dynres_level() != 0
+            ? nvn::dynres_level() / 100.0 : static_cast<double>(kRates[g_dynres.level]);
         NVN_LOG("ritmo: %.1f fps, %llu frames de más de 40 ms (el peor %.0f ms), intervalo %d, resolución x%.3f (%llu cambios); "
                 "GPU del juego %.1f ms (peor "
                 "%.1f), GPU working %.1f ms/frame; ejecutor %.1f ms/frame (peor %.1f, %.1f esperando a la GPU); pipelines en NvnSubmit %llu (%.0f ms), "
                 "en segundo plano %llu (%.1f ms esperando pipelines), %llu draws omitidos por traducción, registradas %llu (%.0f ms); traducciones en NvnSubmit %llu (%.0f ms), precargadas %llu "
                 "(%.0f ms)\n",
-                frames / secs, static_cast<unsigned long long>(slow), worst_ns / 1e6, w.present_interval, kRates[g_dynres.level],
+                frames / secs, static_cast<unsigned long long>(slow), worst_ns / 1e6, w.present_interval, shown_rate,
                 static_cast<unsigned long long>(std::exchange(g_dynres.changes, 0)),
                 gpu_frames ? gpu_sum / 1e6 / gpu_frames : 0.0, gpu_max / 1e6, gpu_busy / 1e6 / std::max<uint64_t>(frames, 1),
                 run / 1e6 / std::max<uint64_t>(frames, 1),
@@ -896,6 +1004,10 @@ struct AsyncPresenter {
 AsyncPresenter g_presenter_thread;
 }  // namespace
 
+// The dynamic resolution governor's level (commands.h): 0 off, 100 / 75 / 50. Only the governor above writes it.
+int nvn::dynres_level() { return g_dynres_level.load(std::memory_order_relaxed); }
+void nvn::set_dynres_level(int level) { g_dynres_level.store(level, std::memory_order_relaxed); }
+
 void nvn::present(Window& w, int index) {
     VkContext* c = vk();
     if (!c || index < 0 || index >= static_cast<int>(w.textures.size())) return;
@@ -915,7 +1027,10 @@ void nvn::present(Window& w, int index) {
         using clock = std::chrono::steady_clock;
         static clock::time_point next = clock::now();
         static int64_t logged_period = 0;
-        const int cap = fps_cap();
+        int cap = fps_cap();
+        // Dynamic FPS governor (RE6, dynres_re6, set by dynamic_resolution above): never let the game ask
+        // for more than the governor allows this frame.
+        if (const int gov = g_dynres_fps_cap.load(std::memory_order_relaxed); gov > 0 && cap > gov) cap = gov;
         request_refresh_rate(w.native_window, cap > 60 ? cap : 0);
         nnsdk::g_re6_max_fps = cap > 60 ? static_cast<float>(cap) : 0.0f;  // RE6's MaxFps (re6_display.cpp)
         nnsdk::re6_debug_render_dump();
@@ -925,7 +1040,8 @@ void nvn::present(Window& w, int index) {
         const float fps = cap ? (game_fps > 0.0f ? game_fps : static_cast<float>(cap)) : 0.0f;
         const int64_t period_ns = fps > 0.0f ? static_cast<int64_t>(1e9 / fps) : 16'666'667LL * std::max(w.present_interval, 1);
         g_frame_period_ns.store(period_ns, std::memory_order_relaxed);
-        dynamic_resolution(period_ns);
+        // loading: the game asks for 60 fps on its loading screens and 30 in play (game_max_fps above)
+        dynamic_resolution(period_ns, fps > 45.0f);
         game_tweaks();
         if (period_ns != logged_period) {
             NVN_LOG("ritmo de presentación: %.1f ms por frame (%.0f fps)%s\n", period_ns / 1e6, 1e9 / period_ns,

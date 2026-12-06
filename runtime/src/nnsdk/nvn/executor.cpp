@@ -61,6 +61,7 @@
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/flags.h"
+#include "nnsdk/nvn/commands.h"  // dynres_level (the dynamic resolution governor), request_warmup
 #include "nnsdk/runtime.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/formats.h"
@@ -406,6 +407,10 @@ void set_thread_nice(int nice, const char* who) {
 // esperando a su sync. Vuelve con todo copiado (el recuento de bloques a cero decide el primer nivel muestreado de la
 // textura antes de crear sus vistas). <datos>/single_thread_upload: todo en el hilo del envío, como antes.
 constexpr VkDeviceSize kParallelDeswizzleMin = 256 << 10;
+// Deswizzle em lote por frame (ver Executor::upload): o deswizzle de CPU por frame com <datos>/upload_budget
+// (live, off by default: the Mali/Balanced/Torradeira profiles turn it on). 32 MB: the 147 MB / 51 ms spike of
+// entering an area spreads over ~5 frames instead of one.
+constexpr size_t kDeswizzleBudgetPerFrame = 32 << 20;
 class RowPool {
 public:
     void run(size_t rows, size_t chunk, const std::function<void(size_t, size_t)>& fn) {
@@ -846,7 +851,17 @@ public:
     }
     bool needs_reset(uint64_t frame) const { return full_ && frame >= reset_frame_ + kResetEvery; }
     VkDeviceSize bytes() const { return gens_[0].arena.bytes() + gens_[1].arena.bytes(); }  // perfil
-    void set_generations(bool on) { limit_ = on ? kGenerationLimit : kArenaLimit; }
+    void set_generations(bool on) {
+        // Low-end option (2026-12-05, Mali-G57, 2 GB RAM used, vertex cache generations of 255 MB, 5 in one
+        // session): <datos>/vertex_cache_128 caps each generation at 128 MB instead of 256 MB, so the two
+        // generations together peak at 256 MB instead of 512 MB. It trades a little more re-copying of hot
+        // meshes after a rotation for lower peak memory; off by default, live. The dynamic resolution governor
+        // asks for the same while stepped down (0.75x/0.50x): a rotation then re-copies half as much at once,
+        // so the hitch of entering a new area is smaller (evicção em gerações menores, em vez de 255 MB de
+        // uma vez). Called once per submit (run), so both switches take effect within a frame.
+        const bool small = NVN_FLAG("vertex_cache_128") || dynres_level() == 75 || dynres_level() == 50;
+        limit_ = on ? (small ? 128ull << 20 : kGenerationLimit) : kArenaLimit;
+    }
     // Con generaciones, entre draws (nadie guarda punteros a entradas): si toca, lo de ahora se queda para la GPU
     // hasta el envío `last_submit` (el que se está grabando) y se sigue en la otra generación, vacía. Las entradas
     // se olvidan (también lo dinámico, como al vaciar) y se vuelven a copiar al usarse. false si la otra
@@ -2483,10 +2498,19 @@ private:
     std::unordered_map<uint64_t, PipelineFuture> warm_builds_;
     std::unordered_set<uint64_t> warm_done_;
     bool warm_started_ = false;             // solo el hilo del ejecutor
+    std::atomic<bool> warm_running_{false};  // a warm-up is running (start-up or on-load): don't start another
+    // Deswizzle em lote por frame (upload()): bytes de deswizzle de CPU neste frame, e o frame deles.
+    uint64_t deswizzle_frame_ = 0;
+    size_t deswizzle_bytes_ = 0;
     uint64_t prof_warm_taken_ = 0, prof_warm_waits_ = 0;
     std::optional<PipelineBuild> warm_take(uint64_t h, bool* building = nullptr);
     PipelineBuild await_pipeline(const PipelineFuture& build);
-    void warm_up();
+    // gentle: a re-run after a load (request_warmup): one pipeline in flight, so the game doesn't feel it.
+    void warm_up(bool gentle = false);
+
+public:
+    // Warm-up again (commands.h: request_warmup): one gentle pass in its own thread, unless one is running.
+    void request_warmup();
 
 public:
     // Precarga (program.cpp): calienta la caché del driver para un compute recién traducido.
@@ -3880,7 +3904,7 @@ void Executor::read_flags() {
     bindless_ = !NVN_FLAG("no_bindless");
     sampler_compare_af_ = NVN_FLAG("af_compare");
     sampler_game_af_ = NVN_FLAG("game_af");
-    sampler_no_shadows_ = NVN_FLAG("no_shadows");
+    sampler_no_shadows_ = NVN_FLAG("no_shadows") || dynres_level() == 50;  // (the governor, at 0.50x: see draw())
     fixed_samplers_ = !NVN_FLAG("no_fixed_sampler");
     image_base_120_ = !NVN_FLAG("image_base_128");
     cache_sets_ = !NVN_FLAG("no_set_cache");
@@ -4967,6 +4991,8 @@ void Executor::upload(Texture& t) {
     if (virtual_pool || native_astc || t.astc) issues.resize(slots);
     if (t.desc.flags & 0x20) t.mapped_levels.resize(slots);
     const bool upload_v1 = NVN_FLAG("upload_v1");
+    bool any_level_done = false;  // a level of this texture was really uploaded in this call (see below)
+    bool deferred_any = false;   // a level was left for the next frame: the texture stays dirty
     for (uint32_t layer = 0; layer < std::min(L.layers, t.layers); layer++) {
         for (uint32_t level = 0; level < L.levels.size() && level < static_cast<uint32_t>(std::max(t.desc.levels, 1)); level++) {
             const LevelLayout& lv = L.levels[level];
@@ -5006,6 +5032,24 @@ void Executor::upload(Texture& t) {
             // Unswizzled by the GPU: only what's copied to the image as it is
             const bool gpu_rows = !L.linear && !t.bcn && !count_zeros && !upload_v1 && (lv.width_blocks * bpb) % 16 == 0 &&
                                   lv.size <= kStagingChunk && linear_size >= 16 && unswizzle_on_gpu();
+            // Deswizzle em lote por frame (2026-12-05, Mali-G57: um frame ao entrar numa área deswizzlou
+            // 147 MB em 51 ms): com <datos>/upload_budget, o deswizzle de CPU para a 32 MB por frame. Os níveis
+            // que passam disso ficam para o próximo frame — a residência já mostra um mip menor entretanto —
+            // e o primeiro nível de uma textura sem nada residente nunca é adiado (sem ele não haveria imagem
+            // nenhuma). Isto fica antes das reservas de staging: um nível adiado não gasta staging. O hash
+            // volta a 0 para o nível não ser dado como subido e voltar a tentar no próximo frame.
+            if (!L.linear && !gpu_rows && !t.bcn && NVN_FLAG("upload_budget")) {
+                if (deswizzle_frame_ != frame_) {
+                    deswizzle_frame_ = frame_;
+                    deswizzle_bytes_ = 0;
+                }
+                if (deswizzle_bytes_ >= kDeswizzleBudgetPerFrame && (t.gpu_levels > 0 || any_level_done)) {
+                    t.level_full_hash[index] = 0;
+                    deferred_any = true;
+                    continue;
+                }
+                deswizzle_bytes_ += linear_size;
+            }
             if (bc_gpu || gpu_rows) {
                 a = staging_->alloc(linear_size, std::max<VkDeviceSize>(vk()->props.limits.minStorageBufferOffsetAlignment, 16));
                 if (!a.data) return;
@@ -5077,6 +5121,7 @@ void Executor::upload(Texture& t) {
             r.imageSubresource = {t.aspect & ~VK_IMAGE_ASPECT_STENCIL_BIT, level, layer, 1};
             if (!r.imageSubresource.aspectMask) r.imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
             r.imageExtent = {lv.width, lv.height, std::max(lv.depth, 1u)};
+            any_level_done = true;  // this texture has content now: later levels may be deferred (see above)
             regions.emplace_back(a.buffer, r);
         }
     }
@@ -5106,7 +5151,9 @@ void Executor::upload(Texture& t) {
     t.level_hash_image = t.image;
     std::replace(t.level_owners.begin(), t.level_owners.end(), Texture::LevelOwner::Remapped, Texture::LevelOwner::Guest);
     t.residency.publish(level_count, std::move(issues));
-    t.uploaded = true;
+    // A level deferred by the per-frame deswizzle budget stays dirty, so the next frame's upload finishes it
+    // (with uploaded = true it would never be retried: the hash was reset above, but nothing would re-read it).
+    t.uploaded = !deferred_any;
     ++t.content_version;
     if (!t.next_full_check) t.next_full_check = frame_ + 1 + t.serial % 120;
     t.levels_written = 0;
@@ -8281,10 +8328,15 @@ void Executor::draw(const cmd::Draw& in) {
         }
     }
     const VkContext& context = *vk();
-    if (shadow_pass() && NVN_FLAG("no_shadows")) {
+    // Shadows off: the menu's no_shadows, or the dynamic resolution governor at 0.50x (adaptive, temporary:
+    // while the GPU/heat can't keep up, the shadow maps aren't drawn at all — and the sampler above reads
+    // them as lit, so nothing goes black). The menu's setting is untouched; this only adds to it while active.
+    const bool shadows_off = NVN_FLAG("no_shadows") || dynres_level() == 50;
+    if (shadow_pass() && shadows_off) {
         if (!shadow_skip_logged_) {
             shadow_skip_logged_ = true;
-            NVN_LOG("shadows off (<datos>/no_shadows): skipping shadow map draws (%ux%u, %u layers)\n",
+            NVN_LOG("shadows off (%s): skipping shadow map draws (%ux%u, %u layers)\n",
+                    dynres_level() == 50 ? "resolução dinâmica 0,50x, temporário" : "<datos>/no_shadows",
                     st_.rt.depth->desc.width, st_.rt.depth->desc.height, st_.rt.depth->layers);
         }
         return;
@@ -12122,7 +12174,24 @@ std::vector<PipelineRecord> Executor::load_pipeline_records() {
     return records;
 }
 
-void Executor::warm_up() {
+void Executor::request_warmup() {
+    if (!warm_started_) return;  // serial pipelines: no warm-up at all (single_thread_pipelines / PowerVR)
+    std::thread([this] { warm_up(true); }).detach();  // gentle: one pipeline in flight (warm_up guards re-runs)
+}
+
+void Executor::warm_up(bool gentle) {
+    // One at a time: the start-up pass and an on-load re-run must not build the same pipelines twice. The
+    // guard clears on every exit (there are several early returns below).
+    struct Running {
+        std::atomic<bool>& f;
+        bool mine;
+        explicit Running(std::atomic<bool>& f_) : f(f_), mine(!f.exchange(true, std::memory_order_relaxed)) {}
+        ~Running() {
+            if (mine) f.store(false, std::memory_order_relaxed);
+        }
+    };
+    Running running(warm_running_);
+    if (!running.mine) return;
     pthread_setname_np(pthread_self(), "Precalentado");
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10);  // este hilo, por debajo de los del juego
     const auto start = std::chrono::steady_clock::now();
@@ -12200,7 +12269,7 @@ void Executor::warm_up() {
     };
     for (PipelineRecord rec : records) {
         while (!in_flight.empty() &&
-               (in_flight.size() >= size_t(pipeline_worker_count()) || created + in_flight.size() >= kWarmMax))
+               (in_flight.size() >= size_t(gentle ? 1 : pipeline_worker_count()) || created + in_flight.size() >= kWarmMax))
             finish_oldest();
         if (created >= kWarmMax) break;
         // (recorded with or without extended dynamic state: keyed as this run keys them, so the ones that now share a
@@ -13262,6 +13331,7 @@ void next_frame() {
 
 void debug_dump_frame(Texture* presented) { g_executor.dump_frame(presented); }
 void capture_loading_present(ResourceRef<Texture> presented, const VkRect2D& crop) { g_executor.finish_loading_capture(presented,crop); }
+void request_warmup() { g_executor.request_warmup(); }
 
 uint64_t last_submit() { return g_submit_queue.last_ticket(); }
 std::recursive_mutex& executor_mutex() { return g_mutex; }

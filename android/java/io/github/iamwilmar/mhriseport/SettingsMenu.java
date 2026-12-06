@@ -122,8 +122,14 @@ final class SettingsMenu {
         root.addView(top);
 
         folder = gameFolder(activity);
-        ini = new Ini(folder);
         gpu = GpuInfo.read(folder);
+        // The optimization bundle on by default (2026-12-05): an old mhr.ini doesn't name the new
+        // switches, and absent means off — so the player ran with them off. One-time migration (see
+        // Ini.applyMaliDefaults); it runs BEFORE ini is created, because ini is final and can only
+        // be assigned once (a second assignment here broke the build: "variable ini might already
+        // have been assigned").
+        Ini.applyMaliDefaults(folder, gpu.known && gpu.vendor == 0x13B5);
+        ini = new Ini(folder);
         sections = new LinearLayout(activity);
         sections.setOrientation(LinearLayout.HORIZONTAL);
         sections.setPadding(dp(10), 0, dp(10), 0);
@@ -233,6 +239,10 @@ final class SettingsMenu {
             case 1:
                 buildLowEnd();
                 buildDisplay();
+                // Optimization first, as its own row (2026-12-05: Eai did not find it under "More" and said
+                // the new interface was not there — it was, one level down). The old path still works: the
+                // page is the same builder, only reached without opening "More" first.
+                pageRow(tr("Optimization", "优化"), tr("Profiles, dynamic resolution and Toaster mode.", "配置文件、动态分辨率与极低模式。"), this::buildOptimization);
                 header(tr("More", "更多"));
                 pageRow(tr("Filters", "滤镜"), tr("The VHS and PS1 looks and the colour filter.", "录像带滤镜、PS1 风格滤镜与色彩滤镜。"), this::buildFilters);
                 pageRow(tr("Graphics", "图形"), tr("Effects, detail and textures.", "特效、细节与纹理。"), this::buildGraphics);
@@ -305,7 +315,9 @@ final class SettingsMenu {
     // ---- Performance mode (low-end preset): one row that sets the resolution and the frame rate for a weak
     // phone, and puts them back as they were when it's turned off ----
     static final String[] RESOLUTIONS = {null, "resolution_360", "resolution_540", "resolution_900", "resolution_1080"};
-    // Caps under 60: Low-end mode lifts them to 60 (people turn it on for the frame rate; it never lowers it)
+    // Caps under 60: Low-end mode lifts them to 60 (people turn it on for the frame rate; it never lowers it) —
+    // except on a known Mali GPU (2026-12-05, Mali-G57, ~25 fps average, GPU ~35 ms/frame): there it lifts them
+    // to 30, because 60 fps is not sustainable and only makes the game stutter at 25.
     static final java.util.Set<String> SLOW_CAPS = new java.util.HashSet<>(java.util.Arrays.asList("fps_20", "fps_25", "fps_30", "fps_40", "fps_45"));
     static final String[] FPS_CAPS = {null, "fps_20", "fps_25", "fps_30", "fps_40", "fps_45", "60fps", "fps_90", "fps_120", "fps_144"};
 
@@ -337,27 +349,225 @@ final class SettingsMenu {
                         + "weakest ones. Both check textures less often too. Off puts back the resolution and frame rate you "
                         + "had. The resolution takes effect on the next start, the frame rate at once.",
                         "为性能较弱的手机一键提升帧率：只降低分辨率，不会降低帧率（帧率上限低于 60 的会提到 60，高于 60 的保持不变）。开：540p。极低：360p，适合最弱的机器。两者都会降低纹理检查频率。关闭后恢复之前的分辨率和帧率。分辨率下次启动生效，帧率立即生效。"),
-                new String[] {tr("Off", "关"), tr("On", "开"), tr("Toaster", "极低")}, this::lowEnd, v -> {
-                    int was = lowEnd();
-                    if (v == was) return;
-                    if (was == 0) {
-                        ini.set("low_end_prev_res", chosen(RESOLUTIONS));
-                        ini.set("low_end_prev_fps", chosen(FPS_CAPS));
-                        ini.set("low_end_prev_fast", has("fast_textures") ? "1" : "0");
-                    }
-                    ini.set("low_end", v == 0 ? null : String.valueOf(v));
-                    if (v == 0) {
-                        String r = ini.get("low_end_prev_res"), f = ini.get("low_end_prev_fps");
-                        choose(RESOLUTIONS, r == null ? "" : r);
-                        choose(FPS_CAPS, f == null ? "" : f);
-                        put("fast_textures", "1".equals(ini.get("low_end_prev_fast")));
-                    } else {
-                        choose(RESOLUTIONS, v == 2 ? "resolution_360" : "resolution_540");
-                        if (SLOW_CAPS.contains(chosen(FPS_CAPS))) choose(FPS_CAPS, "60fps");
-                        put("fast_textures", true);
-                    }
-                    build();  // (the resolution and frame rate rows below show the new values)
+                new String[] {tr("Off", "关"), tr("On", "开"), tr("Toaster", "极低")}, this::lowEnd, this::setLowEnd);
+    }
+
+    // The optimization bundle, identical for every profile (2026-12-05: Eai wants all modes
+    // optimized equally — one helper, so the profiles, the low-end preset and the first-run
+    // migration can never drift apart again). See Ini.applyBundle for the list.
+    private void applyBundle() {
+        Ini.applyBundle(ini);
+    }
+
+    // Save what the low-end preset is about to replace, so turning it off can put it back.
+    // Nothing to save when the preset is already on.
+    private void saveLowEndPrev() {
+        if (lowEnd() != 0) return;
+        // The base-resolution row clears low_end without restoring the Torradeira cuts, so
+        // after Torradeira -> 540p the marker is the only trace that we are still carrying
+        // Torradeira's cuts: the saved fast-textures/brightness are the pre-Torradeira
+        // values and must survive (overwriting them with the current Torradeira values
+        // would corrupt the snapshot and make Mali's brightness restore a no-op). Only
+        // the resolution and frame rate are re-saved, from the current (row-picked) state.
+        boolean fromTorradeira = "torradeira".equals(ini.get("opt_profile"));
+        ini.set("low_end_prev_res", chosen(RESOLUTIONS));
+        ini.set("low_end_prev_fps", chosen(FPS_CAPS));
+        if (!fromTorradeira) {
+            ini.set("low_end_prev_fast", has("fast_textures") ? "1" : "0");
+            ini.set("low_end_prev_bright", ini.get("color_brightness"));
+        }
+    }
+
+    // Put back what the low-end preset replaced (resolution, frame rate, fast textures,
+    // brightness). The bundle and the visual cuts are the profiles' business, not this.
+    private void restoreLowEndPrev() {
+        String r = ini.get("low_end_prev_res"), f = ini.get("low_end_prev_fps");
+        choose(RESOLUTIONS, r == null ? "" : r);
+        choose(FPS_CAPS, f == null ? "" : f);
+        restoreLowEndCuts();
+    }
+
+    // Put back only the Torradeira visual cuts (fast textures, brightness) from before the
+    // low-end preset, without touching resolution or frame rate: the player may have picked
+    // those by hand after leaving Torradeira — the base-resolution row clears low_end
+    // without restoring anything — and restoring them would stomp the explicit pick.
+    private void restoreLowEndCuts() {
+        put("fast_textures", "1".equals(ini.get("low_end_prev_fast")));
+        ini.set("color_brightness", ini.get("low_end_prev_bright"));
+    }
+
+    // The low-end preset, shared by the Performance mode row above and the Optimization page's Toaster switch:
+    // on it lowers the resolution (540p, 360p for Toaster) and never the frame rate; off puts back the
+    // resolution, frame rate, fast textures and brightness you had. Turning Toaster on also lifts the picture
+    // brightness to 20 (the dark 360p picture) when it was 0; off puts it back. 20, not 60: +60 lifts the
+    // blacks to grey and, at DR 0.50x with the shadows off, the whole picture washes out white (Eai's
+    // 2026-12-05 test); the runtime also caps the brightness at +20 while at 0.50x. On, the preset also
+    // turns the optimization bundle on (2026-12-05) — before that, turning Toaster on left dynres_re6,
+    // gpu_unswizzle, vertex_cache_128, upload_budget and warmup_on_load off, and the player ran with
+    // none of them. Off (v == 0) leaves the bundle as it is.
+    private void setLowEnd(int v) {
+        int was = lowEnd();
+        if (v == was) return;
+        if (was == 0) saveLowEndPrev();
+        ini.set("low_end", v == 0 ? null : String.valueOf(v));
+        if (v == 0) {
+            restoreLowEndPrev();
+        } else {
+            choose(RESOLUTIONS, v == 2 ? "resolution_360" : "resolution_540");
+            if (SLOW_CAPS.contains(chosen(FPS_CAPS)))
+                choose(FPS_CAPS, gpu.known && gpu.vendor == 0x13B5 ? "fps_30" : "60fps");
+            put("fast_textures", true);
+            if (v == 2 && iniNumber("color_brightness") == 0) ini.set("color_brightness", "20");
+            applyBundle();
+        }
+        build();  // (the resolution and frame rate rows below show the new values)
+    }
+
+    // ---- Optimization (the approved screen: profiles, dynamic resolution, Toaster mode) ----
+    // Perfil: Original / Equilibrado Mali (30 FPS) / Torradeira (360p). All three profiles run
+    // the same optimization bundle (applyBundle) and differ only in resolution, frame-rate cap
+    // and Torradeira's visual cuts — so no mode is left behind and switching profiles never
+    // leaves a stale key. FPS: locked at 30 on a Mali-G57 for Mali and Torradeira, the player's
+    // cap for Original. Resolução dinâmica: the governor (runtime/src/nnsdk/nvn/window.cpp,
+    // dynres_re6). Modo torradeira: the low-end preset above (360p). Limpar cache de pipelines:
+    // the driver cache and the warm-up records. Brilho no modo torradeira: the picture filter's
+    // brightness, 0-100 (20 is the Torradeira value now: 60 washed the picture out white at
+    // DR 0.50x, see picture_filter.cpp).
+    private void buildOptimization() {
+        choice(tr("Profile", "配置文件"),
+                tr("Three bundles of settings for this phone. All three run the same optimization bundle — dynamic resolution, GPU texture unswizzle, a 128 MB vertex cache, a per-frame texture upload budget, pipeline warm-up and no readback copies — so no mode is left behind. Only the resolution, the frame-rate cap and Torradeira's visual cuts differ: Equilibrado Mali is 540p at 30 fps, Torradeira is 360p at 30 fps with no shadows, fast textures and the brightness lifted, and Original is the resolution and frame rate you had.",
+                        "三组针对本设备的设置组合。三组都运行同一套优化：动态分辨率、GPU 纹理解包、128 MB 顶点缓存、每帧纹理上传上限、管线预热和无回读拷贝，因此不会有哪个模式掉队。区别只有分辨率、帧率上限和极低模式的画面削减：Mali 均衡是 540p、30 帧，极低是 360p、30 帧、无阴影、快速纹理并提高亮度，原始则是你之前的分辨率和帧率。"),
+                new String[] {tr("Original", "原始"), tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）"),
+                        tr("Torradeira (360p)", "极低（360p）")},
+                this::optProfile, v -> {
+                    applyOptProfile(v);
+                    build();
                 });
+        header(tr("FPS", "帧率"));
+        note(fpsText());
+        header(tr("Dynamic resolution", "动态分辨率"));
+        flag(tr("Dynamic resolution", "动态分辨率"),
+                tr("During the game, when the frame rate stays below 25 for 5 seconds the load steps down to 0.75x, "
+                        + "and to 0.50x below 20; it only steps back up above 28 for 10 seconds. Heat steps it down the "
+                        + "same way. At 0.75x the game is capped at 30 fps; at 0.50x the shadows go off until it recovers. "
+                        + "At 0.50x the picture filter's brightness is capped at +20 and a little contrast is added back, "
+                        + "so the picture does not wash out white. "
+                        + "The overlay shows the level (DR 0,75x / DR 0,50x). RE6 has no live resolution of its own — "
+                        + "its render size is fixed at start — so this steps the render load down instead. Applies at once.",
+                        "游戏中帧率持续 5 秒低于 25 时负载降至 0.75 倍，低于 20 时降至 0.50 倍；只有高于 28 持续 10 秒才回升。过热时同样会降低。0.75 倍时游戏限制为 30 帧，0.50 倍时阴影会暂时关闭直至恢复。在 0.50 倍时画面滤镜亮度上限为 +20，并会补回一点对比度，以免画面发白。悬浮窗会显示当前级别（DR 0,75x / DR 0,50x）。RE6 本身没有实时分辨率（渲染尺寸在启动时固定），因此这里降低的是渲染负载。立即生效。"),
+                "dynres_re6", false);
+        header(tr("Toaster mode", "极低模式"));
+        toggle(tr("Toaster mode", "极低模式"),
+                tr("The low-end preset: 360p, no shadows, fast textures, and the brightness lifted to 20. Off puts "
+                        + "back the resolution, frame rate and brightness you had.",
+                        "低配预设：360p、无阴影、快速纹理，亮度提至 20。关闭后恢复之前的分辨率、帧率和亮度。"),
+                () -> lowEnd() == 2 ? 1 : 0, v -> setLowEnd(v == 1 ? 2 : 0));
+        if (lowEnd() == 2)
+            warn(tr("360p, no shadows and fast textures - the picture gets darker and grainier, that's the cost of performance",
+                    "360p、无阴影、快速纹理——画面会更暗、颗粒更多，这是性能的代价"));
+        action(tr("Clear pipeline cache", "清除管线缓存"),
+                tr("Deletes the driver pipeline cache (pipelines.bin) and the warm-up records: the next start rebuilds "
+                        + "them, so use it only if a pipeline build keeps crashing.",
+                        "删除驱动管线缓存（pipelines.bin）及预热记录：下次启动会重新生成，仅在管线编译持续崩溃时使用。"),
+                () -> {
+                    if (folder != null) {
+                        new File(folder, "pipelines.bin").delete();
+                        new File(folder, "pipelines_estado.bin").delete();
+                    }
+                    buildList();
+                });
+        note(tr("Pipeline cache: ", "管线缓存：") + pipelineCacheSize());
+        header(tr("Brightness in Toaster mode", "极低模式亮度"));
+        colourNumber(tr("Brightness", "亮度"),
+                tr("The picture filter's brightness, for the dark 360p picture. 20 is the Toaster value. Applies at once.",
+                        "画面滤镜亮度，用于偏暗的 360p 画面。20 为极低模式的推荐值。立即生效。"),
+                "color_brightness", 0, 100, 5, " %");
+    }
+
+    // The Optimization profile, derived from the switches themselves (so the two screens never disagree),
+    // with the opt_profile marker written by applyOptProfile on top (old inis without the marker fall
+    // back to the switch inference below). Since 2026-12-05 the profiles share one optimization bundle
+    // and differ only in resolution, frame-rate cap and Torradeira's visual cuts, so the inference is:
+    // Torradeira is the low-end preset on (360p); Mali is the 540p preset with the 30 fps lock, the
+    // bundle on and no visual cuts; anything else reads as Original.
+    private int optProfile() {
+        String profile = ini.get("opt_profile");
+        if ("mali".equals(profile)) return 1;
+        if ("torradeira".equals(profile)) return 2;
+        if ("original".equals(profile)) return 0;
+        if ("540p".equals(profile)) return 0;  // (no 540p row on this page; it read as Original before too)
+        if (lowEnd() == 2) return 2;
+        if (lowEnd() == 1 && has("fps_30") && !has("fast_textures") && !has("no_shadows")
+                && has("dynres_re6") && has("gpu_unswizzle") && has("vertex_cache_128")
+                && !has("single_thread_pipelines")) return 1;
+        return 0;
+    }
+
+    // One profile switch, same optimization bundle for all three (2026-12-05: Eai wants every
+    // mode optimized equally — the bundle lives in applyBundle(), so the profiles can never
+    // drift apart again, and switching profiles leaves no stale or contradictory key behind).
+    // Only three things differ between profiles, and they are what defines the mode:
+    //   Original (v == 0): the player's own resolution and frame rate back (setLowEnd(0)
+    //     restores them), shadows back on — the visual cuts belong to Torradeira.
+    //   Equilibrado Mali (v == 1): 540p, 30 fps locked, no visual cuts. It no longer forces
+    //     360p over an explicit 540p pick (Eai, 2026-12-05: he picked 540p + Mali and the
+    //     game still booted 360p, because setLowEnd(2) here forced resolution_360).
+    //   Torradeira (v == 2): 360p, 30 fps locked, no shadows, fast textures, brightness 20.
+    // The Dynamic resolution switch on this page still turns the governor off by hand; the
+    // other bundle switches stay on unless the player turns them off by hand too.
+    private void applyOptProfile(int v) {
+        int was = lowEnd();
+        // Where the player is coming from: the base-resolution row clears low_end without
+        // restoring the Torradeira cuts, so after Torradeira -> 540p the marker is the only
+        // trace left that the cuts need putting back (was == 0 there, not 2).
+        String wasProfile = ini.get("opt_profile");
+        if (v == 0) {
+            setLowEnd(0);  // (puts back the resolution, frame rate, fast textures, brightness you had)
+            put("no_shadows", false);
+            // Torradeira -> base-resolution row -> Original: setLowEnd(0) was a no-op (low_end
+            // was already cleared by the row), so put back the cuts here — resolution and frame
+            // rate stay the ones the player picked, only the cuts are restored.
+            if (was == 0 && "torradeira".equals(wasProfile)) restoreLowEndCuts();
+        } else if (v == 1) {
+            saveLowEndPrev();
+            ini.set("low_end", "1");
+            choose(RESOLUTIONS, "resolution_540");
+            choose(FPS_CAPS, "fps_30");
+            put("no_shadows", false);
+            put("fast_textures", false);
+            // Leaving Torradeira (brightness 20) for Mali puts back the brightness you had.
+            if (was == 2 || "torradeira".equals(wasProfile))
+                ini.set("color_brightness", ini.get("low_end_prev_bright"));
+        } else {
+            setLowEnd(2);  // (360p, slow caps to 30, fast textures on, brightness 20 when it was 0, bundle on)
+            put("no_shadows", true);
+            choose(FPS_CAPS, "fps_30");  // (30 locked, even when the cap was above 30)
+        }
+        applyBundle();
+        ini.set("opt_profile", v == 1 ? "mali" : v == 2 ? "torradeira" : "original");
+    }
+
+    // The FPS row of the Optimization page: locked at 30 on a known Mali GPU when the cap really
+    // is 30 (the Mali and Torradeira profiles), else the cap in force (Original restores yours).
+    private String fpsText() {
+        if (gpu.known && gpu.vendor == 0x13B5 && "fps_30".equals(chosen(FPS_CAPS)))
+            return tr("30 FPS locked on this GPU - ", "此 GPU 上锁定 30 帧 - ")
+                    + (gpu.name.isEmpty() ? "Mali-G57" : gpu.name);
+        String cap = chosen(FPS_CAPS);
+        return cap.isEmpty() ? tr("No frame rate limit: the game decides.", "无帧率限制：由游戏决定。")
+                : tr("Frame rate limit: ", "帧率上限：") + cap.replace("fps_", "").replace("60fps", "60") + " FPS";
+    }
+
+    private String pipelineCacheSize() {
+        long bytes = 0;
+        if (folder != null) {
+            for (String name : new String[] {"pipelines.bin", "pipelines_estado.bin"}) {
+                File f = new File(folder, name);
+                if (f.isFile()) bytes += f.length();
+            }
+        }
+        return bytes < 1048576 ? (bytes / 1024) + " KB"
+                : String.format(java.util.Locale.ROOT, "%.1f MB", bytes / 1048576.0);
     }
 
     // ---- Filters: the VHS and PS1 looks and the colour filter (nvn/picture_filter.cpp; live) ----
@@ -429,13 +639,25 @@ final class SettingsMenu {
         header(tr("Resolution", "分辨率"));
         note(tr("The game's 3D resolution. On the handheld console it's 1280x720; docked, 1920x1080. Higher: sharper, "
                         + "and more work for the GPU.", "掌机模式下游戏以 1280×720 绘制，底座模式为 1920×1080。提高分辨率画面更清晰，GPU 负载也更高。"));
-        exclusive(tr("Base resolution", "基础分辨率"),
+        // Base resolution is a choice, not an exclusive row (2026-12-05): an explicit pick here
+        // clears the low-end preset flag, so low_end = 2 (360p) can never sit next to a 540p pick
+        // the player just made — that contradiction is what made 540p not stick. Picking
+        // Torradeira (profile or Toaster switch) still deliberately goes back to 360p.
+        choice(tr("Base resolution", "基础分辨率"),
                 tr("The resolution the game renders at in handheld mode, without turning on docked mode. 540p is for weak "
                         + "phones, 360p for the weakest (menus and text get softer too). With Fullscreen fit it keeps the screen's shape (16:10: "
                         + "1280x800, 1600x1000, 1920x1200). Takes effect on the next start.", "不开底座模式时游戏的渲染分辨率。540p 适合性能较弱的手机，360p 适合最弱的机器（菜单文字也会变模糊）。配合全屏适配会按屏幕比例调整（16:10 屏为 1280×800、1600×1000、1920×1200）。下次启动生效。"),
                 new String[] {tr("720p (1280x720, the game's)", "720p（1280×720，游戏默认）"), "360p (640x360)", "540p (960x540)",
                         "900p (1600x900)", "1080p (1920x1080)"},
-                new String[] {null, "resolution_360", "resolution_540", "resolution_900", "resolution_1080"});
+                () -> {
+                    String c = chosen(RESOLUTIONS);
+                    for (int i = RESOLUTIONS.length - 1; i > 0; i--)
+                        if (RESOLUTIONS[i].equals(c)) return i;
+                    return 0;
+                }, v -> {
+                    choose(RESOLUTIONS, v == 0 ? "" : RESOLUTIONS[v]);
+                    if (lowEnd() != 0) ini.set("low_end", null);
+                });
         exclusive(tr("Aspect ratio", "宽高比"),
                 tr("The shape of the picture on your screen. 16:9 is the game's own, with black bars on a screen of "
                         + "another shape. The forced shapes stretch the game's picture (at once). Fullscreen fit renders the "
@@ -2146,6 +2368,19 @@ final class SettingsMenu {
         list.addView(t);
     }
 
+    // A warning note: amber text in a box (the amber is fixed: the theme's accent is blue, and a warning
+    // wants to read as one in every theme). Used by the Optimization page's Toaster warning.
+    private void warn(String s) {
+        TextView t = text("⚠  " + s, 13, 0xFFF2C94C, true);
+        t.setPadding(dp(14), dp(10), dp(14), dp(10));
+        t.setBackground(plate(ROW, 1, 2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, dp(2));
+        t.setLayoutParams(lp);
+        list.addView(t);
+    }
+
     // A row: title on the left, value and "?" on the right; a tap calls click(+1)
     private TextView row(String title, String value, String help, IntConsumer click, boolean steppers) {
         TextView v = text(value, 16, GOLD, false);
@@ -2392,6 +2627,9 @@ final class SettingsMenu {
         "resolution_432", "resolution_480", "resolution_576", "resolution_648", "resolution_720", "resolution_540", "resolution_900", "resolution_1080", "shadow_cache",
         "shadow_half", "shadow_quarter", "short_subgroups", "single_thread_pipelines", "small_object_culling",
         "texture_bias_1", "texture_bias_2", "tv_mode", "ultrawide", "verbose_log", "wide_view",
+        // Optimization page (2026-12-05): the dynamic resolution governor, the small vertex cache, the
+        // per-frame deswizzle budget and the warm-up after a load.
+        "dynres_re6", "vertex_cache_128", "upload_budget", "warmup_on_load",
     };
 
     private boolean has(String name) {

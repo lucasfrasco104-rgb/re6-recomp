@@ -114,7 +114,13 @@ void DriverPipelineCache::save(uint64_t frame) {
     if (frame < last_pipeline_frame_ + (quick ? 60 : 120)) return;
     const auto now = std::chrono::steady_clock::now();
     const uint64_t fresh = pipelines_created_ - pipelines_saved_;
-    if (!quick && now - pipelines_saved_at_ < std::chrono::seconds(fresh >= 300 ? 30 : 180)) return;
+    // Mali (2026-12-05, Mali-G57 MC2, 67 MB cache, 6 saves of 1.5-2.8 s in one session, SD 1.3-2.2 s each):
+    // the driver read inside save() can stall NvnSubmit when a pipeline is created at the same time, so on
+    // Mali save at most every 10 min (2 min when >= 300 new pipelines), instead of 3 min / 30 s. The cache
+    // still saves on a clean exit via profile_frame; nothing is lost, it is just less often.
+    const bool mali = vk() && vk()->props.vendorID == 0x13B5;
+    const auto min_interval = std::chrono::seconds(mali ? (fresh >= 300 ? 120 : 600) : (fresh >= 300 ? 30 : 180));
+    if (!quick && now - pipelines_saved_at_ < min_interval) return;
     if (cache_saving_.exchange(true)) return;
     const uint64_t snapshot = pipelines_created_;
     pipelines_saved_at_ = now;
