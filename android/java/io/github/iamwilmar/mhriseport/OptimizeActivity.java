@@ -359,9 +359,9 @@ public final class OptimizeActivity extends Activity {
         // The biohazard watermark behind everything, like the mockup's big emblem between the panels
         android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
         frame.setBackgroundColor(WINE);
-        TextView mark = text("\u2623\uFE0E", 220, 0xFF14102A, true);
-        mark.setGravity(Gravity.CENTER);
-        frame.addView(mark, new android.widget.FrameLayout.LayoutParams(
+        TextView watermark = text("\u2623\uFE0E", 220, 0xFF14102A, true);
+        watermark.setGravity(Gravity.CENTER);
+        frame.addView(watermark, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
         whole.setBackgroundColor(android.graphics.Color.TRANSPARENT);

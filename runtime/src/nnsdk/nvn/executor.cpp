@@ -1482,18 +1482,63 @@ private:
     uint64_t sight_submit_[kSightProbes] = {};
     void note_scene_view();
     void read_scene_depth();
+    // Oclusión por la profundidad del frame anterior (M1, 2026-12-05): la misma lectura del depth de la escena que
+    // el sight, pero una rejilla 12x8 sobre toda la imagen (occlusion_probe_, un probe aparte, con su propio submit).
+    // La rejilla copiada a occlusion_grid_ es la del frame anterior (un frame de retraso) y se usa en draw() para
+    // saltarse los draws opacos del pase principal cuya caja está entera detrás de una pared. <datos>/no_occlusion
+    // lo apaga todo. La caja de cada mesh se calcula de sus vértices y se guarda en occlusion_aabbs_ (ver
+    // occlusion_aabb): supone vértices en el espacio del mundo, que es donde está la geometría estática del mapa;
+    // un draw cuya caja no se puede calcular con seguridad se dibuja como siempre.
+    SightProbe occlusion_probe_;
+    uint64_t occlusion_submit_ = 0;
+    static constexpr int kOcclusionGridX = 12, kOcclusionGridY = 8;
+    float occlusion_grid_[kOcclusionGridX * kOcclusionGridY] = {};
+    float occlusion_a_ = 0, occlusion_b_ = 0;  // la proyección de la rejilla (z/w = a + b/w)
+    uint64_t occlusion_frame_ = 0;             // el frame en que se copió la rejilla (los draws de ese frame la usan)
+    bool occlusion_ready_ = false;
+    struct OcclusionAabb { float min_x, min_y, min_z, max_x, max_y, max_z; };
+    std::unordered_map<uint64_t, OcclusionAabb> occlusion_aabbs_;
+    uint64_t occlusion_cache_frame_ = 0;
+    bool occlusion_hidden(const cmd::Draw& d);
+    const OcclusionAabb* occlusion_aabb(const cmd::Draw& d);
+    // Diagnóstico (O4, 2026-12-05): por qué un draw NO se recorta — un contador por guarda de occlusion_hidden()
+    // y por motivo de occlusion_aabb(). El ritmo solo decía "0 ocluidos/frame"; el log de perfil del periodo
+    // vuelca estos contadores, así el siguiente log dice qué guarda bloquea cada draw.
+    enum OcclWhy {
+        kOcOff, kOcNoGrid, kOcNoScene, kOcShadow, kOcIndirect, kOcBlend, kOcNoDepth, kOcDepthFunc, kOcNoAabbFmt,
+        kOcNoAabbOverlay, kOcNoAabbDiag, kOcBehindCam, kOcOffscreen, kOcNotNearer, kOcSmall, kOcWhyN
+    };
+    static constexpr const char* kOcclWhyNames[kOcWhyN] = {
+        "off", "no_grid", "no_scene", "shadow", "indirect", "blend", "no_depth", "depth_func", "no_aabb_fmt",
+        "no_aabb_overlay", "no_aabb_diag", "behind_cam", "offscreen", "not_nearer", "small"};
+    uint64_t occl_why_[kOcWhyN] = {};
+    const OcclusionAabb* no_aabb(OcclWhy w) {
+        occl_why_[w]++;
+        return nullptr;
+    }
 public:
     void end_scene_view() {
         scene_ok_ = scene_read_ = false;
         scene_area_ = 0;
         scene_depth_ = {};
-        scene_wanted_ = nnsdk::re6_sight_wanted();
+        scene_wanted_ = nnsdk::re6_sight_wanted() || !NVN_FLAG("no_occlusion");
         const uint64_t done = completed_.load(std::memory_order_acquire);
         for (int k = 0; k < kSightProbes; k++)
             if (sight_submit_[k] && sight_submit_[k] <= done) {
                 sight_submit_[k] = 0;
                 sight_probes_[k].collect();
             }
+        // Oclusión (M1): el dispatch de la rejilla ya corrió en la GPU: se copia para los draws del frame que
+        // empieza. Si el submit aún no acabó, la rejilla vieja sigue valiendo hasta 2 frames (ver occlusion_hidden).
+        if (occlusion_submit_ && occlusion_submit_ <= done) {
+            occlusion_submit_ = 0;
+            for (int k = 0; k < kOcclusionGridX * kOcclusionGridY; k++)
+                occlusion_grid_[k] = occlusion_probe_.grid_value(k);
+            occlusion_a_ = occlusion_probe_.a;
+            occlusion_b_ = occlusion_probe_.b;
+            occlusion_frame_ = frame_;
+            occlusion_ready_ = true;
+        }
     }
 private:
     // Guarda del FSR al presentar (blit): con el frame del juego por encima de kFsrOffNs de GPU en 3 frames seguidos se
@@ -2043,6 +2088,7 @@ private:
     bool skip_repeats_ = false;
     bool early_repeat_ = false;  // the draw in course has the key of an earlier one (dup_count: is it so for Vulkan?)
     uint64_t repeat_early_ = 0, repeat_skipped_ = 0, repeat_mismatch_ = 0;
+    uint64_t tiny_cut_frame_ = 0;  // (O7) draws cortados neste frame pelo tiny cut, para a linha de log por frame
     // Each stage's texture and sampler bindings as one number: every slot's hash, XORed, kept up to date as they are
     // bound, but only while one of the two switches is on (repeats_on_; made anew when one comes on)
     uint64_t texture_binds_[kStages] = {};
@@ -2676,16 +2722,20 @@ private:
     // veces por frame. El perfil por draw (prof_mark) solo mide 1 de cada kProfileEvery frames y el tirón del selector de
     // personaje (1,5 s en un envío del 4-11) cayó en uno sin medir: no se sabía en qué se iba. Cada LoadTimer suma su
     // tiempo exclusivo (sin el de los que se anidan dentro) en load_run_; al acabar cada envío del juego (run), si pasa de
-    // kSlowRunMs y hay registro, sale "envío lento" con el desglose ordenado y el resto sin medir; profile_frame da lo del
-    // periodo ("perfil cargas").
+    // 40 ms sale "envío lento" con el desglose ordenado y el resto sin medir; profile_frame da lo del
+    // periodo ("perfil cargas"). (O3, 2026-12-05) kLdDraw mide el loop de comandos de run(), kLdBeginFinish el
+    // begin()/finish() de run(), kLdDefer el vaciado de vk_defer y kLdFence la espera al fence dentro de finish():
+    // el "resto sin medir" de 55-70 ms por envío ya no es un agujero negro.
     enum LoadKind {
         kLdUpload, kLdDeswizzle, kLdImage, kLdView, kLdMirrorNew, kLdMirrorCheck, kLdMirrorCopy, kLdShader, kLdPipeline,
-        kLdWarm, kLdBindless, kLdOverlay, kLdFramebuffer, kLdSampler, kLdReap, kLdGpuWait, kLdSubmit, kLdKinds
+        kLdWarm, kLdBindless, kLdOverlay, kLdFramebuffer, kLdSampler, kLdReap, kLdGpuWait, kLdSubmit, kLdDraw, kLdDefer,
+        kLdFence, kLdBeginFinish, kLdKinds
     };
     static constexpr const char* kLoadNames[kLdKinds] = {
         "subidas de texturas (sin el deswizzle)", "deswizzle", "imágenes nuevas", "vistas nuevas", "espejos nuevos",
         "revisión de espejos", "copia a espejos", "shaders traducidos", "pipelines del driver", "precalentado (tomar)",
-        "bindless", "overlays", "framebuffers", "samplers", "liberar lo retirado", "espera a la GPU", "vkQueueSubmit"};
+        "bindless", "overlays", "framebuffers", "samplers", "liberar lo retirado", "espera a la GPU", "vkQueueSubmit",
+        "loop de comandos", "vk_defer::finish", "espera al fence", "begin/finish"};
     static constexpr double kSlowRunMs = 50;
     struct LoadProf {
         uint64_t ns[kLdKinds] = {}, n[kLdKinds] = {}, bytes[kLdKinds] = {};
@@ -2730,10 +2780,10 @@ public:
 private:
     uint64_t draws_ = 0, skipped_draws_ = 0, dispatches_ = 0, gpu_dispatches_ = 0;
     // Skipped draws by why (the verbose log's draw line lists them): tess, multi, absurd_ind, absurd_dir, no_vs,
-    // bindless, pass, pipeline, set, count_set, gpu_data, indices
-    uint64_t skipped_why_[12] = {};
-    static constexpr const char* kSkipWhy[12] = {"tess", "multi", "absurd_ind", "absurd_dir", "no_vs", "bindless", "pass",
-                                                 "pipeline", "set", "count_set", "gpu_data", "indices"};
+    // bindless, pass, pipeline, set, count_set, gpu_data, indices, occl, tiny
+    uint64_t skipped_why_[14] = {};
+    static constexpr const char* kSkipWhy[14] = {"tess", "multi", "absurd_ind", "absurd_dir", "no_vs", "bindless", "pass",
+                                                 "pipeline", "set", "count_set", "gpu_data", "indices", "occl", "tiny"};
     void skip_draw(int why) {
         skipped_draws_++;
         skipped_why_[why]++;
@@ -2752,7 +2802,7 @@ private:
     std::vector<uint64_t> cull_meshes_;
     std::vector<uint64_t> cull_meshes_read_;  // (the presenting thread's copy)
     std::chrono::steady_clock::time_point range_read_at_{};
-    uint64_t diag_draws_ = 0, diag_skipped_ = 0, diag_pending_ = 0, diag_why_[12] = {};
+    uint64_t diag_draws_ = 0, diag_skipped_ = 0, diag_pending_ = 0, diag_why_[14] = {};
     std::chrono::steady_clock::time_point diag_at_{};
 };
 
@@ -3000,7 +3050,10 @@ void Executor::finish(bool wait) {
     readback_pending_ = NVN_FLAG("use_return") || any_cpu_reads_;  // las copias de lectura de este envío, al principio del siguiente
     if (inflight_[cur_].work_stamps)
         vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, inflight_[cur_].queries, kStampsPerSlot - 1);
-    vk_defer::finish();  // every queued call made before the command buffer ends
+    {  // (O3) lo que el defer tarda en vaciar su cola, medido aparte del resto de finish()
+        LoadTimer timer(*this, kLdDefer);
+        vk_defer::finish();  // every queued call made before the command buffer ends
+    }
     vkEndCommandBuffer(cmd_);
     InFlight& f = inflight_[cur_];
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -3011,7 +3064,10 @@ void Executor::finish(bool wait) {
         // Reiniciar un fence sí necesita que nadie lo use a la vez (esperarlo, no). Ya está señalado (begin()
         // esperó este contexto) y no está en vuelo, así que no entra nadie nuevo y quien quede sale enseguida.
         std::unique_lock lock(fence_mutex_);
-        fence_cv_.wait(lock, [&] { return f.waiters == 0; });
+        {  // (O3) esperar a que nadie use el fence antes de reiniciarlo
+            LoadTimer timer(*this, kLdFence);
+            fence_cv_.wait(lock, [&] { return f.waiters == 0; });
+        }
         vkResetFences(c->device, 1, &f.fence);
     }
     VkResult r;
@@ -3814,21 +3870,31 @@ bool Executor::run(const std::vector<const CommandList*>& lists) {
     if (prof_timing_ && prof_timed_frame_ != frame_) prof_timed_frame_ = frame_, prof_timed_frames_++;
     buffer_cache_.prof = prof_timing_ ? &fine_.vtx : nullptr;
     read_flags();
-    begin();
+    {  // (O3) begin(): espera a la GPU, reaps; el tiempo exclusivo, sin los LoadTimers de dentro (kLdGpuWait, kLdReap)
+        LoadTimer timer(*this, kLdBeginFinish);
+        begin();
+    }
     apply_astc_results();
     if (!NVN_FLAG("no_mirrors_at_start")) preload_mirrors();
     run_lists_ = &lists;  // la mirada adelante de los render passes (scan_pass) recorre lo que queda
     run_serial_++;
-    for (cur_list_ = 0; cur_list_ < lists.size(); cur_list_++)
-        for (cur_index_ = 0; cur_index_ < lists[cur_list_]->commands.size(); cur_index_++)
-            apply(lists[cur_list_]->commands[cur_index_]);
+    {  // (O3) el loop de comandos: lo que no miden los LoadTimers creados dentro de apply() (pipelines, overlays…)
+        LoadTimer timer(*this, kLdDraw);
+        for (cur_list_ = 0; cur_list_ < lists.size(); cur_list_++)
+            for (cur_index_ = 0; cur_index_ < lists[cur_list_]->commands.size(); cur_index_++)
+                apply(lists[cur_list_]->commands[cur_index_]);
+    }
     run_lists_ = nullptr;
     if (!virtual_writes_.empty() && !publish_virtual_pool(nullptr, nullptr, Visibility::Submission)) cpu_publication_ok_ = false;
-    finish();
+    {  // (O3) finish(): defer, fence, submit; el tiempo exclusivo, sin los LoadTimers de dentro (kLdDefer, kLdFence, kLdSubmit)
+        LoadTimer timer(*this, kLdBeginFinish);
+        finish();
+    }
     if (!linear_written_.empty()) return_linear_textures();
     const uint64_t run_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     prof_run_us_ += run_ns / 1000;
     frame_run_ns_ += run_ns;
+    g_drop_stats.draws.fetch_add(draws_ - draws0, std::memory_order_relaxed);  // para el log de ritmo (draws/frame)
     LoadProf& p = load_run_;
     p.protect_ns = nnsdk::watch::protect_ns() - protect_ns0;
     p.protects = nnsdk::watch::protects() - protects0;
@@ -3837,7 +3903,7 @@ bool Executor::run(const std::vector<const CommandList*>& lists) {
     p.staging_bytes = g_staging_new_bytes.load(std::memory_order_relaxed) - staging_bytes0;
     p.staging_reused = g_staging_reused.load(std::memory_order_relaxed) - staging_reused0;
     const bool slow = run_ns >= kSlowRunMs * 1e6;
-    if (slow && log_state_) {
+    if (run_ns >= 40'000'000) {  // (O3) siempre, no solo con verbose_log: un envío de 40 ms ya es un frame perdido
         timespec cpu1{};
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu1);
         rusage ru1{};
@@ -6240,6 +6306,46 @@ void Executor::read_scene_depth() {
     Texture* d = scene_depth_.get();
     const SightReader* reader = d && d->image && d->desc.samples <= 1 ? sight_reader() : nullptr;
     if (!reader) return;
+    // Oclusión (M1): la misma lectura, una rejilla 12x8 sobre toda la imagen, aunque nadie pida sight. Va antes
+    // que el dispatch del sight para que no dependa de que quede un slot libre: dos dispatches de 2 grupos, nada
+    // al lado de un frame. El submit que la lleva se recoge en end_scene_view().
+    if (!NVN_FLAG("no_occlusion") && !occlusion_submit_ &&
+        occlusion_probe_.fill_grid(*d, scene_matrix_, kOcclusionGridX, kOcclusionGridY)) {
+        const VkImageView osampled = view(*d, {}, ViewUse::Sampled);
+        const VkDescriptorSet oset = osampled ? descriptor_set(reader->set_layout) : VK_NULL_HANDLE;
+        if (oset) {
+            if (in_render_pass_) {
+                split_why_ = "occlusion";
+                end_render_pass();
+                targets_changed_ = true;
+            }
+            const VkDescriptorImageInfo oimage{reader->sampler, osampled, VK_IMAGE_LAYOUT_GENERAL};
+            const VkDescriptorBufferInfo orange{occlusion_probe_.buffer, 0, VK_WHOLE_SIZE};
+            VkWriteDescriptorSet ow[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+            ow[0].dstSet = ow[1].dstSet = oset;
+            ow[0].dstBinding = 0;
+            ow[0].descriptorCount = 1;
+            ow[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            ow[0].pImageInfo = &oimage;
+            ow[1].dstBinding = 1;
+            ow[1].descriptorCount = 1;
+            ow[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            ow[1].pBufferInfo = &orange;
+            vkUpdateDescriptorSets(vk()->device, 2, ow, 0, nullptr);
+            note_gpu_work();
+            VkMemoryBarrier obefore{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            obefore.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_HOST_WRITE_BIT;
+            obefore.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 1, &obefore, 0, nullptr, 0, nullptr);
+            vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, reader->pipeline);
+            vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, reader->layout, 0, 1, &oset, 0, nullptr);
+            vkCmdDispatch(cmd_, reader->groups, 1, 1);
+            sync_memory(cmd_, {VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT},
+                        {VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT});
+            occlusion_submit_ = submitted_.load(std::memory_order_relaxed) + 1;  // the submit being recorded
+        }
+    }
     int slot = -1;
     for (int k = 0; k < kSightProbes && slot < 0; k++)
         if (!sight_submit_[k]) slot = k;
@@ -6280,6 +6386,183 @@ void Executor::read_scene_depth() {
     sync_memory(cmd_, {VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT},
                 {VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT});
     sight_submit_[slot] = submitted_.load(std::memory_order_relaxed) + 1;  // the submit being recorded
+}
+
+// Oclusión por la profundidad del frame anterior (M1, 2026-12-05). La rejilla es la del frame que acaba de
+// presentarse (un frame de retraso: la profundidad es la del frame anterior; hasta 2 frames si el submit tardó).
+// Un draw se salta solo si TODOS los puntos de la rejilla que cubre su caja dicen que hay algo dibujado bastante
+// más cerca que lo más cercano de la caja: con que un punto no lo diga (sin profundidad ahí, o la pared no está
+// bastante más cerca), se dibuja. El margen es generoso (1,5 m o el 20% de la distancia, lo mayor) para absorber
+// el movimiento de la cámara entre el frame muestreado y este. Al virar una esquina, un objeto que acaba de
+// aparecer puede faltar 1-2 frames: el precio de recortar por el frame anterior; <datos>/no_occlusion lo apaga.
+bool Executor::occlusion_hidden(const cmd::Draw& d) {
+    if (NVN_FLAG("no_occlusion") || diag_no_cull_) { occl_why_[kOcOff]++; return false; }
+    if (!occlusion_ready_ || frame_ - occlusion_frame_ > 2) { occl_why_[kOcNoGrid]++; return false; }
+    if (!scene_ok_ || !scene_depth_ || st_.rt.depth.get() != scene_depth_.get() || st_.rt.count < 1) {
+        occl_why_[kOcNoScene]++;
+        return false;
+    }
+    if (shadow_pass()) { occl_why_[kOcShadow]++; return false; }
+    if (d.indirect || d.draw_count || d.instances > 1 || d.index_type < -1 || d.count <= 0) {
+        occl_why_[kOcIndirect]++;
+        return false;
+    }
+    if (st_.color.blend_enable || st_.color.alpha_test || st_.depth_stencil.stencil_test) {
+        occl_why_[kOcBlend]++;
+        return false;
+    }
+    if (!st_.depth_stencil.depth_test || !st_.depth_stencil.depth_write) { occl_why_[kOcNoDepth]++; return false; }
+    const uint32_t func = st_.depth_stencil.depth_func;
+    if (func < 2 || func > 7) { occl_why_[kOcDepthFunc]++; return false; }  // ALWAYS/NEVER: su visibilidad no la decide la profundidad
+    const OcclusionAabb* box = occlusion_aabb(d);
+    if (!box) return false;  // el motivo ya se contó dentro de occlusion_aabb()
+    // Las 8 esquinas a clip con la view-projection de la escena (column-major, como en sight_probe.cpp: el w es
+    // la distancia a lo largo de la vista). Una esquina en la cámara o detrás invalida el test.
+    const float* m = scene_matrix_;
+    float near_w = 0.0f, min_x = 1.0f, max_x = -1.0f, min_y = 1.0f, max_y = -1.0f;
+    bool first = true;
+    for (int c = 0; c < 8; c++) {
+        const float x = c & 1 ? box->max_x : box->min_x;
+        const float y = c & 2 ? box->max_y : box->min_y;
+        const float z = c & 4 ? box->max_z : box->min_z;
+        const float w = x * m[3] + y * m[7] + z * m[11] + m[15];
+        if (!(w > 10.0f) || !std::isfinite(w)) { occl_why_[kOcBehindCam]++; return false; }
+        const float nx = (x * m[0] + y * m[4] + z * m[8] + m[12]) / w;
+        const float ny = (x * m[1] + y * m[5] + z * m[9] + m[13]) / w;
+        if (!std::isfinite(nx) || !std::isfinite(ny)) { occl_why_[kOcBehindCam]++; return false; }
+        if (first) {
+            near_w = w;
+            first = false;
+        } else {
+            near_w = std::min(near_w, w);
+        }
+        min_x = std::min(min_x, nx);
+        max_x = std::max(max_x, nx);
+        min_y = std::min(min_y, ny);
+        max_y = std::max(max_y, ny);
+    }
+    // La caja recortada a la pantalla: solo importa lo que se ve. La rejilla es uniforme en NDC (el slot
+    // (r, c) es el centro de su celda: x = -1 + (2c+1)/12, y = -1 + (2r+1)/8, con la y hacia arriba).
+    const float cx0 = std::max(min_x, -1.0f), cx1 = std::min(max_x, 1.0f);
+    const float cy0 = std::max(min_y, -1.0f), cy1 = std::min(max_y, 1.0f);
+    if (cx1 <= cx0 || cy1 <= cy0) { occl_why_[kOcOffscreen]++; return false; }
+    const float margin = std::max(150.0f, 0.20f * near_w);  // cm: 1,5 m o el 20% de la distancia
+    int covered = 0;
+    for (int gy = 0; gy < kOcclusionGridY; gy++) {
+        const float py = -1.0f + (2 * gy + 1.0f) / kOcclusionGridY;
+        if (py < cy0 || py > cy1) continue;
+        for (int gx = 0; gx < kOcclusionGridX; gx++) {
+            const float px = -1.0f + (2 * gx + 1.0f) / kOcclusionGridX;
+            if (px < cx0 || px > cx1) continue;
+            covered++;
+            const float seen = sight_depth_to_distance(occlusion_grid_[gy * kOcclusionGridX + gx], occlusion_a_, occlusion_b_);
+            if (!(seen > 0.0f) || seen >= near_w - margin) { occl_why_[kOcNotNearer]++; return false; }
+        }
+    }
+    if (covered < 2) { occl_why_[kOcSmall]++; return false; }  // una mesh que cubre menos de 2 celdas es pequeña: cuesta poco dibujarla
+    return true;
+}
+
+// La caja del mesh en el espacio del mundo, en caché por mesh. Supone los vértices en el mundo (la geometría
+// estática del mapa está en el mundo; un objeto dinámico con matriz de modelo daría una caja en su espacio local
+// y podría recortarse mal). Tres defensas: (1) los vértices que calcula la GPU (skinning en compute, en overlays)
+// no están en la memoria de la CPU y se excluyen; (2) una caja degenerada o absurda (diagonal menor de 2 m o mayor
+// de 1 km, en cm) no se usa — eso también descarta un atributo 0 que no sea la posición (normales, colores y UVs
+// viven en rangos diminutos) y casi todos los objetos dinámicos pequeños; (3) la caché se vacía entera cada 1800
+// frames y al pasar de 8192 meshes, por si el juego reutiliza un buffer con otro contenido.
+const Executor::OcclusionAabb* Executor::occlusion_aabb(const cmd::Draw& d) {
+    if (st_.attribs.empty() || d.count <= 0 || d.count > (1 << 18)) return no_aabb(kOcNoAabbFmt);
+    const VertexAttribState& a = st_.attribs[0];  // la posición es el atributo 0 (convención NVN)
+    if (!format_info(a.format)) return no_aabb(kOcNoAabbFmt);  // formato desconocido: vertex_input mentiría con RGBA32F
+    const VertexInput vi = vertex_input(a.format);
+    if (vi.fetch != uint8_t(VertexFetch::Float)) return no_aabb(kOcNoAabbFmt);
+    int comps = 0;
+    if (vi.format == VK_FORMAT_R32G32B32_SFLOAT) comps = 3;
+    else if (vi.format == VK_FORMAT_R32G32B32A32_SFLOAT) comps = 4;
+    else return no_aabb(kOcNoAabbFmt);
+    if (a.stream >= st_.streams.size() || a.stream >= kMaxVertexBuffers) return no_aabb(kOcNoAabbFmt);
+    const VertexStreamState& s = st_.streams[a.stream];
+    const BufferRange& vb = st_.vertex_buffers[a.stream];
+    if (!vb.address || !s.stride || a.offset + uint64_t(comps) * 4 > vb.size) return no_aabb(kOcNoAabbFmt);
+    uint64_t h = 0x243F6A8885A308D3ull;
+    auto mix = [&](uint64_t v) {
+        h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 31;
+    };
+    mix(vb.address);
+    mix(vb.size);
+    mix(d.index_address);
+    mix(uint64_t(uint32_t(d.first)) << 32 | uint32_t(d.count));
+    mix(uint64_t(uint32_t(d.base_vertex)) << 32 | uint32_t(d.index_type));
+    mix(uint64_t(a.stream) << 56 | uint64_t(a.offset) << 32 | s.stride);
+    mix(uint64_t(a.format));
+    // Antes de buscar: si la caché caducó (1800 frames) o se llenó, se vacía entera — así ninguna caja sobrevive
+    // más de un minuto aunque el mesh se dibuje todos los frames (si el juego reutiliza el buffer, se recalcula).
+    if (occlusion_aabbs_.size() >= 8192 || frame_ - occlusion_cache_frame_ > 1800) {
+        occlusion_aabbs_.clear();
+        occlusion_cache_frame_ = frame_;
+    }
+    auto it = occlusion_aabbs_.find(h);
+    if (it != occlusion_aabbs_.end()) return &it->second;
+    // Vértices en un overlay (la GPU los escribió): la memoria del juego no tiene las posiciones.
+    {
+        auto oit = overlays_.upper_bound(vb.address);
+        if (oit != overlays_.begin()) {
+            auto pit = std::prev(oit);
+            if (vb.address < pit->first + pit->second.size) return no_aabb(kOcNoAabbOverlay);
+        }
+        if (oit != overlays_.end() && oit->first < vb.address + vb.size) return no_aabb(kOcNoAabbOverlay);
+    }
+    const uint32_t isize = d.index_type >= 0 ? index_size(d.index_type) : 0;
+    if (d.index_type >= 0) {
+        // Índices en la GPU (mismo chequeo que draw() más abajo): la copia de la CPU estaría vieja.
+        VkDeviceSize ioff = 0;
+        if (find_overlay(d.index_address, uint64_t{isize} * d.count, &ioff)) return no_aabb(kOcNoAabbOverlay);
+    }
+    const uint64_t max_off = vb.size - a.offset - uint64_t(comps) * 4;  // último offset válido de un vértice
+    float mn[3] = {}, mx[3] = {};
+    bool first = true;
+    auto use_vertex = [&](int64_t vi) -> bool {
+        if (vi < 0) return false;
+        const uint64_t off = a.offset + uint64_t(vi) * s.stride;
+        if (off > max_off) return false;
+        const float* p = reinterpret_cast<const float*>(vb.address + off);
+        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return false;
+        if (first) {
+            for (int k = 0; k < 3; k++) mn[k] = mx[k] = p[k];
+            first = false;
+        } else {
+            for (int k = 0; k < 3; k++) {
+                mn[k] = std::min(mn[k], p[k]);
+                mx[k] = std::max(mx[k], p[k]);
+            }
+        }
+        return true;
+    };
+    if (d.index_type >= 0) {
+        // Los índices son [0, count) desde index_address (firstIndex es 0 en el vkCmdDrawIndexed: ver draw()).
+        if (!d.index_address) return no_aabb(kOcNoAabbFmt);
+        const uint8_t* ip = reinterpret_cast<const uint8_t*>(d.index_address);
+        for (int i = 0; i < d.count; i++) {
+            uint32_t idx = 0;
+            if (d.index_type == 0) idx = ip[i];
+            else if (d.index_type == 1) idx = reinterpret_cast<const uint16_t*>(ip)[i];
+            else idx = reinterpret_cast<const uint32_t*>(ip)[i];
+            if (st_.primitive_restart && idx == uint32_t(st_.restart_index)) continue;
+            if (!use_vertex(int64_t(d.base_vertex) + idx)) return no_aabb(kOcNoAabbDiag);
+        }
+    } else {
+        for (int i = 0; i < d.count; i++)
+            if (!use_vertex(int64_t(d.base_vertex) + d.first + i)) return no_aabb(kOcNoAabbDiag);
+    }
+    if (first) return no_aabb(kOcNoAabbDiag);  // sin vértices (todo restart): sin caja
+    const float dx = mx[0] - mn[0], dy = mx[1] - mn[1], dz = mx[2] - mn[2];
+    const float diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(diag >= 200.0f) || !(diag <= 100000.0f)) return no_aabb(kOcNoAabbDiag);  // cm: entre 2 m y 1 km
+    note_read(0, vb.address + a.offset, vb.size - a.offset);  // (perfil: vértices leídos, como la subida)
+    OcclusionAabb box{mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]};
+    auto inserted = occlusion_aabbs_.emplace(h, box);
+    return &inserted.first->second;
 }
 
 void Executor::clear_depth_stencil(const cmd::ClearDepthStencil& c) {
@@ -8326,8 +8609,12 @@ uint64_t Executor::repeat_key_of(const cmd::Draw& d) const {
 }
 
 void Executor::draw(const cmd::Draw& in) {
-    if (draw_frame_ != frame_) draw_frame_ = frame_, frame_draw_ = 0;
-    else frame_draw_++;
+    if (draw_frame_ != frame_) {
+        if (tiny_cut_frame_)  // (O7) uma linha por frame com quantos foram cortados (só quando há cortes)
+            NVN_LOG("tiny cut (DR 0,50x): %llu draws de menos de 24 índices saltados no frame %llu\n",
+                    static_cast<unsigned long long>(tiny_cut_frame_), static_cast<unsigned long long>(draw_frame_));
+        draw_frame_ = frame_, frame_draw_ = 0, tiny_cut_frame_ = 0;
+    } else frame_draw_++;
     diag_no_cull_ = NVN_FLAG("no_cull") || (frame_draw_ >= cull_range_a_.load(std::memory_order_relaxed) &&
                                             frame_draw_ < cull_range_b_.load(std::memory_order_relaxed)) ||
                     (!cull_meshes_.empty() && in.index_address &&
@@ -8367,6 +8654,31 @@ void Executor::draw(const cmd::Draw& in) {
                     dynres_level() == 50 ? "resolução dinâmica 0,50x, temporário" : "<datos>/no_shadows",
                     st_.rt.depth->desc.width, st_.rt.depth->desc.height, st_.rt.depth->layers);
         }
+        return;
+    }
+    // Oclusión por la profundidad del frame anterior (M1, 2026-12-05): un draw opaco del pase principal cuya caja
+    // está entera detrás de lo ya dibujado no se emite: ni su llamada, ni sus vértices, ni su pipeline. Es lo que
+    // el HSR del Mali no puede ahorrar (los fragmentos sí los mata gratis, la llamada y los vértices no). Va aquí,
+    // después de identificar la escena y antes de subir índices y de crear la pipeline: lo que se recorta no
+    // cuesta nada. <datos>/no_occlusion lo apaga.
+    if (occlusion_hidden(in)) {
+        skip_draw(12);  // (occl)
+        g_drop_stats.occlusion_culled.fetch_add(1, std::memory_order_relaxed);
+        if (frame_ == trace_frame_) NVN_LOG("F   draw skipped: occluded by the previous frame's depth\n");
+        return;
+    }
+    // O7 (2026-12-05): a 360p (governador em 0,50x) um draw de menos de 24 índices ocupa menos de 1 pixel na tela
+    // e não se vê, mas custa a tradução inteira. Só no 0,50x, só draws simples do pase principal da cena (o mesmo
+    // teste de cena que a oclusão usa: fora dele vivem os triângulos de pós-processo e a UI, que também são
+    // pequenos e não se podem cortar), nem indiretos, nem multi-draw, nem instanciados (o count deles não é o
+    // daqui). <datos>/no_tiny_cut desliga na hora. Acoplamento: o teste de cena só é mantido com a oclusão ligada
+    // (padrão); com <datos>/no_occlusion o tiny cut também para. Risco: objetos pequenos sumindo — precisa do
+    // teste visual do Eai de manhã.
+    if (dynres_level() == 50 && !NVN_FLAG("no_tiny_cut") && scene_ok_ && scene_depth_ &&
+        st_.rt.depth.get() == scene_depth_.get() && !in.indirect && !in.draw_count && in.instances <= 1 && in.count > 0 &&
+        in.count < 24) {
+        tiny_cut_frame_++;
+        skip_draw(13);  // (tiny)
         return;
     }
     cmd::Draw d = in;
@@ -9432,6 +9744,10 @@ void Executor::draw(const cmd::Draw& in) {
             if (indices) vkCmdDrawIndexedIndirect(cmd_, gpu_args, gpu_args_offset, multi_draws, stride);
             else vkCmdDrawIndirect(cmd_, gpu_args, gpu_args_offset, multi_draws, stride);
         } else if (multi) {  // without the multiDrawIndirect feature: one call per draw
+            // (2026-12-05, M2) El driver stock de Mali no soporta multiDrawIndirect (maxDrawIndirectCount 1), así
+            // que una sola llamada con drawCount=N no es válida aquí: la explosión es el único camino. Contarla
+            // para el log de ritmo (multi_exploded/frame): es lo que cuesta M2 por frame en llamadas vkCmdDraw*.
+            g_drop_stats.multi_exploded.fetch_add(multi_draws, std::memory_order_relaxed);
             for (uint32_t k = 0; k < multi_draws; k++) {
                 const VkDeviceSize at = gpu_args_offset + VkDeviceSize{k} * stride;
                 if (check_buf) {  // this draw's index, for the count check
@@ -9573,10 +9889,10 @@ void Executor::draw(const cmd::Draw& in) {
     }
     if (draws_ % 5000 == 0 && NVN_FLAG("verbose_log"))
     {
-        static const char* const kWhy[12] = {"tess", "multi", "absurd_ind", "absurd_dir", "no_vs", "bindless", "pass",
-                                             "pipeline", "set", "count_set", "gpu_data", "indices"};
+        static const char* const kWhy[14] = {"tess", "multi", "absurd_ind", "absurd_dir", "no_vs", "bindless", "pass",
+                                             "pipeline", "set", "count_set", "gpu_data", "indices", "occl", "tiny"};
         std::string why;
-        for (int k = 0; k < 12; k++)
+        for (int k = 0; k < 14; k++)
             if (skipped_why_[k]) why += std::string(why.empty() ? "" : ", ") + kWhy[k] + " " + std::to_string(skipped_why_[k]);
         NVN_LOG("%llu draws (%llu sin dibujar%s%s), %zu pipelines\n", static_cast<unsigned long long>(draws_),
                 static_cast<unsigned long long>(skipped_draws_), why.empty() ? "" : ": ", why.c_str(), pipelines_.size());
@@ -12447,6 +12763,20 @@ void Executor::profile_frame() {
         NVN_LOG("perfil repeats (per frame): %.0f draws with the key of an earlier one of their render pass, %.0f skipped; "
                 "%.0f of them Vulkan would have got differently (dup_count: should be 0)\n", repeat_early_ / double(period),
                 repeat_skipped_ / double(period), repeat_mismatch_ / double(period));
+    {  // (O4) por qué la oclusión no recorta: el desglose por guarda, por frame, del periodo
+        uint64_t occl_total = 0;
+        for (int k = 0; k < kOcWhyN; k++) occl_total += occl_why_[k];
+        if (occl_total) {
+            std::string why;
+            for (int k = 0; k < kOcWhyN; k++)
+                if (occl_why_[k])
+                    why += std::string(why.empty() ? "" : ", ") + kOcclWhyNames[k] + " " +
+                           std::to_string(occl_why_[k] / std::max<uint64_t>(period, 1));
+            NVN_LOG("perfil oclusión (por frame, no recortados): %llu draws, %s\n",
+                    static_cast<unsigned long long>(occl_total / std::max<uint64_t>(period, 1)), why.c_str());
+        }
+        memset(occl_why_, 0, sizeof occl_why_);
+    }
     repeat_early_ = repeat_skipped_ = repeat_mismatch_ = 0;
     dup_total_ = dup_draws_ = dup_idle_ = dup_indices_ = 0;
     NVN_LOG("perfil compute: %.1f dispatches y %.1f esperas por write-back por frame; lecturas de lo escrito: vértices %llu, "
@@ -12766,7 +13096,7 @@ void Executor::live_diagnosis() {
     if (!log_now) return;
     diag_at_ = now;
     std::string why;
-    for (int k = 0; k < 12; k++) {
+    for (int k = 0; k < 14; k++) {
         if (const uint64_t n = skipped_why_[k] - diag_why_[k])
             why += std::string(why.empty() ? "" : ", ") + kSkipWhy[k] + " " + std::to_string(n);
         diag_why_[k] = skipped_why_[k];

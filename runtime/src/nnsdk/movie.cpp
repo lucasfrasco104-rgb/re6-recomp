@@ -1170,10 +1170,26 @@ static void dump_boxes(const uint8_t* d, size_t n) {
 
 struct Extractor::Impl {
     int id = 0, calls = 0;  // diagnosis: every extractor's first calls and every error after (see note_call)
-    // Like Decoder: the destructor must not close the source under a read in progress (the video thread reads
-    // through it while another thread may destroy the extractor when a video is skipped). closing is set in the
-    // destructor; new SetDataSource calls refuse to open once it is set.
+    // Crash guard (2026-12-05, O10): como el Decoder (fix v1): el hilo de vídeo lee por Read mientras otro
+    // puede destruir el extractor al saltar un vídeo, y el destructor cerraba la fuente bajo esa lectura
+    // (use-after-free: closing solo se miraba en SetDataSource, sin contador de uso ni espera). closing se
+    // pone primero; cada llamada pública se cuenta en in_use y se niega a empezar una vez puesto, y el
+    // destructor espera a que el contador se vacíe antes de soltar nada.
     std::atomic<bool> closing{false};
+    std::atomic<int> in_use{0};
+    struct Use {
+        Impl* d;
+        bool ok;
+        explicit Use(Impl* d_) : d(d_) {
+            ok = !d->closing.load(std::memory_order_acquire);
+            if (ok) d->in_use.fetch_add(1, std::memory_order_relaxed);
+        }
+        ~Use() {
+            if (ok) d->in_use.fetch_sub(1, std::memory_order_relaxed);
+        }
+        Use(const Use&) = delete;
+        Use& operator=(const Use&) = delete;
+    };
     AMediaExtractor* ex = nullptr;
     AMediaDataSource* data_source = nullptr;
     Source* source = nullptr;
@@ -1253,14 +1269,23 @@ static Status note_call(Extractor::Impl* x, const char* what, Status r) {
 }
 
 Extractor::~Extractor() {
+    // Primero decir "closing" y esperar a que el hilo de vídeo salga: borrar Impl bajo un Read en curso era
+    // el use-after-free del extractor (el fix v1 del Decoder, mismo patrón). La espera es acotada (1 s): una
+    // llamada atascada se registra y el desmontaje sigue, en vez de colgar el hilo del juego para siempre.
     impl_->closing.store(true, std::memory_order_release);
+    for (int i = 0; i < 1000 && impl_->in_use.load(std::memory_order_relaxed) > 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (impl_->in_use.load(std::memory_order_relaxed) > 0)
+        printf("[movie] extractor #%d: destruido com chamadas em curso (em uso %d)\n", impl_->id,
+               impl_->in_use.load(std::memory_order_relaxed));
     printf("[movie] extractor #%d destruido (%d llamadas)\n", impl_->id, impl_->calls);
     impl_->reset();
     delete impl_;
 }
 
 Status Extractor::SetDataSource(const char* path) {
-    if (impl_->closing.load(std::memory_order_acquire)) return kError;
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     impl_->reset();
     impl_->ex = AMediaExtractor_new();
     // The game's own path ("app:/...", RE6) means nothing to Android: the file on the phone instead.
@@ -1284,7 +1309,8 @@ Status Extractor::SetDataSource(const char* path) {
 }
 
 Status Extractor::SetDataSource(const void* data, int size) {
-    if (impl_->closing.load(std::memory_order_acquire)) return kError;
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (!data || size <= 0) return kError;
     auto* s = new Source;
     s->memory = static_cast<const uint8_t*>(data);
@@ -1294,7 +1320,8 @@ Status Extractor::SetDataSource(const void* data, int size) {
 }
 
 Status Extractor::SetDataSource(ClientStreamReader* reader, const char* path) {
-    if (impl_->closing.load(std::memory_order_acquire)) return kError;
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (!reader) return kError;
     impl_->reset();  // el handle anterior se cierra antes de abrir el nuevo
     void* handle = nullptr;
@@ -1339,6 +1366,8 @@ Status Extractor::SetDataSource(ClientStreamReader* reader, const char* path) {
 }
 
 Status Extractor::GetTrackCount(int* count) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->ff) {
         *count = movie_ff::track_count(impl_->ff);
         return kOk;
@@ -1349,6 +1378,8 @@ Status Extractor::GetTrackCount(int* count) {
 }
 
 Status Extractor::GetTrackConfiguration(int index, MediaData* out) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->ff) {
         AMediaFormat* f = movie_ff::track_format(impl_->ff, index);
         if (!f) return kError;
@@ -1373,6 +1404,8 @@ Status Extractor::SelectTrack_impl(int index) {
     return impl_->ex ? from_media(AMediaExtractor_selectTrack(impl_->ex, index)) : kError;
 }
 Status Extractor::SelectTrack(int index) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     Status r = SelectTrack_impl(index);
     static std::atomic<int> n{0};
     if (n++ < 20) printf("[movie] Extractor::SelectTrack #%d -> %#x\n", n.load(), static_cast<unsigned>(r));
@@ -1381,6 +1414,8 @@ Status Extractor::SelectTrack(int index) {
 
 
 Status Extractor::UnselectTrack(int index) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     if (impl_->ff) return movie_ff::select_track(impl_->ff, index, false) ? kOk : kError;
     return impl_->ex ? from_media(AMediaExtractor_unselectTrack(impl_->ex, index)) : kError;
 }
@@ -1397,7 +1432,11 @@ Status Extractor::SeekTo_impl(long time_us) {
                                                                         : AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC;
     return from_media(AMediaExtractor_seekTo(impl_->ex, time_us, mode));
 }
-Status Extractor::SeekTo(long time_us) { return note_call(impl_, "SeekTo", SeekTo_impl(time_us)); }
+Status Extractor::SeekTo(long time_us) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
+    return note_call(impl_, "SeekTo", SeekTo_impl(time_us));
+}
 
 
 // La pista de la próxima muestra; al acabarse todas, fin de stream (el juego lo manda entonces a los
@@ -1415,7 +1454,11 @@ Status Extractor::GetTrackIndexForAvailableData_impl(size_t* index) {
     *index = track;
     return kOk;
 }
-Status Extractor::GetTrackIndexForAvailableData(size_t* index) { return note_call(impl_, "GetTrackIndexForAvailableData", GetTrackIndexForAvailableData_impl(index)); }
+Status Extractor::GetTrackIndexForAvailableData(size_t* index) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
+    return note_call(impl_, "GetTrackIndexForAvailableData", GetTrackIndexForAvailableData_impl(index));
+}
 
 
 // La muestra actual al principio del buffer (NuMediaExtractor::readSampleData deja el rango en [0, tamaño]).
@@ -1444,7 +1487,11 @@ Status Extractor::Read_impl(Buffer* out) {
     out->SetRange(0, static_cast<int>(n));
     return kOk;
 }
-Status Extractor::Read(Buffer* out) { return note_call(impl_, "Read", Read_impl(out)); }
+Status Extractor::Read(Buffer* out) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
+    return note_call(impl_, "Read", Read_impl(out));
+}
 
 
 Status Extractor::Advance_impl() {
@@ -1452,7 +1499,11 @@ Status Extractor::Advance_impl() {
     if (!impl_->ex) return kError;
     return AMediaExtractor_advance(impl_->ex) ? kOk : kEndOfStream;
 }
-Status Extractor::Advance() { return note_call(impl_, "Advance", Advance_impl()); }
+Status Extractor::Advance() {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
+    return note_call(impl_, "Advance", Advance_impl());
+}
 
 
 Status Extractor::GetSampleTime_impl(long* time_us) {
@@ -1468,7 +1519,11 @@ Status Extractor::GetSampleTime_impl(long* time_us) {
     *time_us = t;
     return kOk;
 }
-Status Extractor::GetSampleTime(long* time_us) { return note_call(impl_, "GetSampleTime", GetSampleTime_impl(time_us)); }
+Status Extractor::GetSampleTime(long* time_us) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
+    return note_call(impl_, "GetSampleTime", GetSampleTime_impl(time_us));
+}
 
 
 Status Extractor::GetSampleMetaData_impl(MediaData* out) {
@@ -1491,6 +1546,8 @@ Status Extractor::GetSampleMetaData_impl(MediaData* out) {
     return kOk;
 }
 Status Extractor::GetSampleMetaData(MediaData* out) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     Status r = GetSampleMetaData_impl(out);
     static std::atomic<int> n{0};
     if (n++ < 20) printf("[movie] Extractor::GetSampleMetaData #%d -> %#x\n", n.load(), static_cast<unsigned>(r));
@@ -1518,6 +1575,8 @@ Status Extractor::GetBufferedRange_impl(long* start_us, long* end_us) {
     return kOk;
 }
 Status Extractor::GetBufferedRange(long* start_us, long* end_us) {
+    Impl::Use use(impl_);
+    if (!use.ok) return kError;
     Status r = GetBufferedRange_impl(start_us, end_us);
     static std::atomic<int> n{0};
     if (n++ < 20) printf("[movie] Extractor::GetBufferedRange #%d -> %#x\n", n.load(), static_cast<unsigned>(r));
