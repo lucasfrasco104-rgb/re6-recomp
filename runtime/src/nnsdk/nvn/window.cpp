@@ -12,6 +12,8 @@
 #include <optional>
 #include <condition_variable>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <mutex>
@@ -467,6 +469,35 @@ volatile float* game_quality_rate() {
     return renderer ? reinterpret_cast<volatile float*>(renderer + kRateField) : nullptr;
 }
 
+// Prompt 3 — a resolução de render só muda no arranque (re6_display.cpp lê as flags do menu e
+// remenda o tamanho na tabela do jogo, uma vez, antes das threads do jogo): o governador não pode
+// trocar o tamanho em vivo, mas pode pedir um degrau abaixo no PRÓXIMO arranque. O pedido é o
+// ficheiro <datos>/dynres_next com as linhas ("540" ou "360"); re6_display.cpp consome-o (apaga-o)
+// no arranque seguinte, por isso vale um arranque: se o telefone continuar lento, o governador
+// pede de novo; se recuperar, o pedido é cancelado aqui. Um degrau: 1080/900/720 -> 540, 540 -> 360;
+// a 360 já não há para onde baixar. O menu continua a mandar no arranque a seguir a esse — a
+// resolução do menu só vale no próximo arranque de qualquer forma (SettingsMenu.java: "The
+// resolution takes effect on the next start").
+int base_lines() {
+    if (NVN_FLAG("resolution_1080")) return 1080;
+    if (NVN_FLAG("resolution_900")) return 900;
+    if (NVN_FLAG("resolution_540")) return 540;
+    if (NVN_FLAG("resolution_360")) return 360;
+    return 720;  // sem flag: o handheld do jogo, 1280x720
+}
+std::string dynres_next_path() {
+    const char* data = getenv("NIER_DATA");
+    return std::string(data ? data : ".") + "/dynres_next";
+}
+bool write_dynres_next(int lines) {
+    const std::string path = dynres_next_path();
+    FILE* f = fopen(path.c_str(), "w");
+    if (!f) return false;
+    fprintf(f, "%d\n", lines);
+    return fclose(f) == 0;
+}
+void clear_dynres_next() { remove(dynres_next_path().c_str()); }
+
 // The RE6 governor: 1-second windows of presents (this runs once per present). Loading screens don't count.
 // Down to 0.75x below 25 fps for 5 s, to 0.50x below 20 fps for 5 s; up one level only above 28 fps for 10 s.
 // Heat (thermal headroom >= 80% / 95% for 5 s) forces the same steps down; below 60% it stops forcing.
@@ -518,6 +549,40 @@ static void governor_re6(bool loading) {
     // (with no menu cap, or a 30 cap, the game already targets 30 in play; capping would only slow the loads).
     const int final_level = g_dynres_level.load(std::memory_order_relaxed);
     g_dynres_fps_cap.store(final_level != 100 && fps_cap() > 30 ? 30 : 0, std::memory_order_relaxed);
+    // Prompt 3 — resolução de verdade, no próximo arranque: 60 s seguidos de jogo a 0,50x pedem um
+    // degrau abaixo (<datos>/dynres_next); 120 s seguidos de volta a 1,00x cancelam o pedido. Só
+    // janelas de jogo contam (as de loading já voltaram acima), e só se escreve uma vez por sessão.
+    static int at50 = 0, at100 = 0, marker_lines = 0;
+    static bool marker_written = false, logged_no_step = false;
+    if (final_level == 50) {
+        at50++;
+        at100 = 0;
+        if (at50 >= 60 && !marker_written) {
+            const int base = base_lines();
+            const int next = base > 540 ? 540 : base == 540 ? 360 : 0;
+            if (next > 0 && write_dynres_next(next)) {
+                marker_written = true;
+                marker_lines = next;
+                NVN_LOG("resolução dinâmica RE6: 0,50x há 60 s, próximo arranque a %dp (pedido em <datos>/dynres_next)\n",
+                        next);
+            } else if (next == 0 && !logged_no_step) {
+                logged_no_step = true;
+                NVN_LOG("resolução dinâmica RE6: 0,50x há 60 s, já está a 360p: não há degrau abaixo\n");
+            }
+        }
+    } else if (final_level == 100) {
+        at100++;
+        at50 = 0;
+        if (at100 >= 120 && marker_written) {
+            clear_dynres_next();
+            marker_written = false;
+            NVN_LOG("resolução dinâmica RE6: recuperou a 1,00x, pedido de %dp cancelado\n", marker_lines);
+            marker_lines = 0;
+        }
+    } else {
+        at50 = 0;
+        at100 = 0;
+    }
 }
 
 // Desde el hilo que presenta, una vez por frame. period_ns: lo que dura un frame (el presupuesto).

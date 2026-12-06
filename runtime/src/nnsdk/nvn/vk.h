@@ -12,6 +12,9 @@ struct VkContext {
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     VkPhysicalDeviceMemoryProperties memory{};
+    // MSAA que la GPU promete (VkPhysicalDeviceLimits): lo que el juego pide se recorta a esto (executor.cpp).
+    VkSampleCountFlags color_samples = VK_SAMPLE_COUNT_1_BIT;  // framebufferColorSampleCounts
+    VkSampleCountFlags depth_samples = VK_SAMPLE_COUNT_1_BIT;  // framebufferDepthSampleCounts
     VkDevice device = VK_NULL_HANDLE;
     uint32_t queue_family = 0;
     VkQueue queue = VK_NULL_HANDLE;

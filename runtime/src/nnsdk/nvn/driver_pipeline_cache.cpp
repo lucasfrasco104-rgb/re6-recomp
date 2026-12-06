@@ -19,6 +19,26 @@ std::string pipeline_cache_path() {
     return std::string(data ? data : "/sdcard/NieR") + "/pipelines.bin";
 }
 
+// La versión del driver con la que se guardó pipelines.bin. El cabeçalho Vulkan ya lleva vendor,
+// device y UUID — y el UUID debería cambiar cuando el driver cambia de forma incompatible — pero
+// nada en el port comprueba la versión del driver en sí; este fichero es el cinturón y los
+// tirantes: si el driver cambió desde el último guardado, la caché se descarta en load().
+std::string pipeline_driver_path() {
+    const char* data = getenv("NIER_DATA");
+    return std::string(data ? data : "/sdcard/NieR") + "/pipelines_driver.txt";
+}
+
+void write_driver_version(uint32_t version) {
+    const std::string path = pipeline_driver_path(), tmp = path + ".tmp";
+    bool ok = false;
+    if (FILE* f = fopen(tmp.c_str(), "w")) {
+        ok = fprintf(f, "%x\n", version) > 0;
+        ok = fclose(f) == 0 && ok;
+    }
+    if (ok) ok = rename(tmp.c_str(), path.c_str()) == 0;
+    if (!ok) unlink(tmp.c_str());
+}
+
 // data en path, por path.tmp y rename (con fsync antes: un corte deja el fichero de antes entero), a ritmo: trozos de 1
 // MB con una pausa entre ellos y fdatasync cada 4 MB. De un tirón, los ~25 MB de pipelines.bin llenaban la cola de la SD
 // y lo demás que la toca (los paks que lee el juego, el log) esperaba detrás; así nunca hay más de unos MB nuestros por
@@ -77,6 +97,18 @@ void DriverPipelineCache::load() {
                         header[2] == c->props.vendorID && header[3] == c->props.deviceID &&
                         memcmp(data.data() + 16, c->props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
         if (!ok) data.clear();
+        if (!data.empty()) {
+            uint32_t saved = 0;
+            if (FILE* f = fopen(pipeline_driver_path().c_str(), "r")) {
+                if (fscanf(f, "%x", &saved) != 1) saved = 0;
+                fclose(f);
+            }
+            if (saved && saved != c->props.driverVersion) {
+                NVN_LOG("caché de pipelines: driver 0x%x, la guardada era de 0x%x: descartada\n",
+                        c->props.driverVersion, saved);
+                data.clear();
+            }
+        }
     }
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     ci.initialDataSize = data.size();
@@ -105,7 +137,7 @@ void DriverPipelineCache::load() {
 // y escribe el fichero con la prioridad más baja y a ritmo (write_file_paced). El log da cada parte por
 // separado: "driver" (lo que el ejecutor podría esperar dentro del driver si crea una pipeline a la vez: lo dice
 // note_pipeline_during_save) y "SD".
-void DriverPipelineCache::save(uint64_t frame) {
+void DriverPipelineCache::save(uint64_t frame, bool force) {
     if (const uint64_t warm = warm_new_.exchange(0)) {  // mezcladas desde la caché del precalentado
         pipelines_created_ += warm;
         last_pipeline_frame_ = frame;
@@ -121,13 +153,14 @@ void DriverPipelineCache::save(uint64_t frame) {
     // entre guardados se salva al salir (save_now_sync, desde pump): nada se pierde, solo es menos a menudo.
     const bool mali = vk() && vk()->props.vendorID == 0x13B5;
     const auto min_interval = std::chrono::seconds(mali ? (fresh >= 300 ? 120 : 600) : (fresh >= 300 ? 30 : 180));
-    if (!quick && now - pipelines_saved_at_ < min_interval) return;
+    if (!force && !quick && now - pipelines_saved_at_ < min_interval) return;
     if (cache_saving_.exchange(true)) return;
     const uint64_t snapshot = pipelines_created_;
     pipelines_saved_at_ = now;
     const VkDevice device = vk()->device;
     const VkPipelineCache cache = pipeline_cache_;
-    std::thread([this, device, cache, fresh, snapshot] {
+    const uint32_t version = vk()->props.driverVersion;
+    std::thread([this, device, cache, fresh, snapshot, version] {
         pthread_setname_np(pthread_self(), "GuardaPipelines");
         // Lo crea NvnSubmit (presenta y llama a profile_frame): hereda su nice -10 (kSubmitNice) y su máscara de núcleos
         // grandes (esta la devuelve os.cpp en la revisión de cada segundo). Para leer la caché, como un hilo del juego.
@@ -156,6 +189,7 @@ void DriverPipelineCache::save(uint64_t frame) {
                 written ? "guardada" : "SIN guardar", data.size() >> 10, static_cast<unsigned long long>(fresh),
                 ms(std::chrono::steady_clock::now() - start), ms(got - start), ms(std::chrono::steady_clock::now() - got));
         if (written) pipelines_saved_ = snapshot;
+        if (written) write_driver_version(version);
         cache_saving_ = false;
     }).detach();
 }
@@ -196,6 +230,7 @@ void DriverPipelineCache::save_now_sync() {
     }
     const bool written = !data.empty() && write_file_paced(pipeline_cache_path(), data.data(), data.size());
     if (written) pipelines_saved_ = created;
+    if (written) write_driver_version(vk()->props.driverVersion);
     NVN_LOG("caché de pipelines %s al salir: %zu KB (%llu nuevas)\n", written ? "guardada" : "SIN guardar",
             data.size() >> 10, static_cast<unsigned long long>(fresh));
 }

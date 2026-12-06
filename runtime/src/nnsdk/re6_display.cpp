@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "nnsdk/host.h"
@@ -313,6 +314,31 @@ void apply_re6_display(const NnsdkHost& host) {
     else if (NVN_FLAG("resolution_900")) bw = 1600, bh = 900;
     else if (NVN_FLAG("resolution_540")) bw = 960, bh = 540;  // weak phones (the HUD is drawn at it too: softer text)
     else if (NVN_FLAG("resolution_360")) bw = 640, bh = 360;  // the weakest (Low-end mode's Toaster: frame rate over looks)
+    // Prompt 3 — resolução dinâmica de verdade, no próximo arranque: o governador (window.cpp,
+    // dynres_re6) pede um degrau abaixo em <datos>/dynres_next ("540" ou "360") quando fica 60 s a
+    // 0,50x. Consome-se aqui (apaga-se): vale um arranque — se o telefone continuar lento, o
+    // governador pede de novo; se recuperar, ele cancela o pedido antes do arranque. O menu continua
+    // a mandar no arranque a seguir a esse, e a resolução do menu também só vale no próximo arranque
+    // (SettingsMenu.java). Um valor fora da lista é lixo e apaga-se sem travar o arranque. As contas
+    // são exatas (16:9): 540 -> 960x540, 360 -> 640x360, 720 -> 1280x720, 900 -> 1600x900,
+    // 1080 -> 1920x1080. O fit da tela (aspect_fit, abaixo) ajusta a partir daqui como antes.
+    {
+        const char* data = getenv("NIER_DATA");
+        const std::string path = std::string(data ? data : ".") + "/dynres_next";
+        int lines = 0;
+        if (FILE* f = fopen(path.c_str(), "r")) {
+            if (fscanf(f, "%d", &lines) != 1) lines = 0;
+            fclose(f);
+        }
+        if (lines == 360 || lines == 540 || lines == 720 || lines == 900 || lines == 1080) {
+            bw = static_cast<uint32_t>(lines) * 16 / 9;
+            bh = static_cast<uint32_t>(lines);
+            remove(path.c_str());
+            printf("[re6] resolução dinâmica: próximo arranque a %ux%u (pedido do governador)\n", bw, bh);
+        } else if (lines != 0) {
+            remove(path.c_str());
+        }
+    }
     // Fullscreen fit: both sizes in the screen's shape, and the cameras with them.
     float aspect = 16.0f / 9.0f, screen = aspect;
     int32_t sw = 0, sh = 0;

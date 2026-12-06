@@ -311,6 +311,9 @@ int64_t vsync_period_ns();
 // Caché de pipelines del driver (driver_pipeline_cache.cpp): guardarla ahora, al salir, en vez de
 // esperar al próximo guardado periódico (executor.cpp). Sin nada nuevo no toca la SD.
 void save_pipeline_cache_now();
+// Lo mismo, pero en segundo plano y sin esperar: al perder el foco, por si el proceso muere sin
+// pasar por pump (executor.cpp). El intervalo mínimo no vale aquí; el resto, sí.
+void save_pipeline_cache_soon();
 // Shadow, model and texture detail settings inside the game (game_tweaks.cpp), once per present
 void game_tweaks();
 // Copia la textura de la ventana a la imagen del swapchain (la llama window.cpp al presentar).

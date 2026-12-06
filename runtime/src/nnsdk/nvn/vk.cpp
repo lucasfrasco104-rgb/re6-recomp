@@ -169,6 +169,8 @@ bool create(VkContext& c, bool system_driver) {
     vkGetPhysicalDeviceMemoryProperties(c.gpu, &c.memory);
     NVN_LOG("GPU: %s, Vulkan %u.%u.%u, driver 0x%x\n", c.props.deviceName, VK_VERSION_MAJOR(c.props.apiVersion),
             VK_VERSION_MINOR(c.props.apiVersion), VK_VERSION_PATCH(c.props.apiVersion), c.props.driverVersion);
+    c.color_samples = c.props.limits.framebufferColorSampleCounts;
+    c.depth_samples = c.props.limits.framebufferDepthSampleCounts;
 
     uint32_t ext_count = 0;
     vkEnumerateDeviceExtensionProperties(c.gpu, nullptr, &ext_count, nullptr);

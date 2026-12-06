@@ -1137,6 +1137,7 @@ public:
     void finish_loading_capture(ResourceRef<Texture> presented, const VkRect2D& crop);
     void profile_frame();
     void save_cache_now() { driver_cache_.save_now_sync(); }  // al salir (commands.h)
+    void save_cache_soon() { driver_cache_.save(frame_, true); }  // al perder el foco (commands.h): en segundo plano
     void live_diagnosis();
 
 private:
@@ -2613,7 +2614,7 @@ public:
 private:
     // The submitter keeps the modules, layout and pass alive until the worker publishes its VkResult.
     using PipelineTask = std::packaged_task<PipelineBuild()>;
-    std::unordered_map<uint64_t, PipelineFuture> async_builds_;  // graphics pipelines the workers are building (NvnSubmit)
+    std::unordered_map<uint64_t, PipelineFuture> async_builds_;  // pipelines the workers are building (graphics and compute, NvnSubmit)
     std::mutex async_mutex_;
     std::condition_variable async_cv_;
     std::deque<PipelineTask> async_queue_;
@@ -4398,6 +4399,38 @@ void Executor::apply(const Command& c) {
 
 // --- Imágenes ---
 
+// MSAA: el juego pide un número de muestras; el driver solo promete framebufferColorSampleCounts /
+// framebufferDepthSampleCounts (vk.h). Un número no admitido hace fallar vkCreateImage y la textura se
+// pierde (vk_failed), así que se recorta al mayor número admitido igual o menor que el pedido. Un número
+// que el driver admite sale igual, en cualquier GPU — Adreno incluido.
+static VkSampleCountFlagBits clamp_samples(int wanted, bool depth) {
+    const VkSampleCountFlags supported = depth ? vk()->depth_samples : vk()->color_samples;
+    static const VkSampleCountFlagBits counts[] = {VK_SAMPLE_COUNT_64_BIT, VK_SAMPLE_COUNT_32_BIT,
+                                                   VK_SAMPLE_COUNT_16_BIT, VK_SAMPLE_COUNT_8_BIT,
+                                                   VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_2_BIT,
+                                                   VK_SAMPLE_COUNT_1_BIT};
+    for (VkSampleCountFlagBits c : counts)
+        if (wanted >= static_cast<int>(c) && (supported & c)) return c;
+    return VK_SAMPLE_COUNT_1_BIT;
+}
+
+// vkCmdBlitImage con VK_FILTER_LINEAR exige SAMPLED_IMAGE_FILTER_LINEAR_BIT en el formato de origen; sin
+// él la llamada es uso inválido (y algunos drivers muestran negro). La textura de la ventana suele ser
+// R8G8B8A8, lineal en todas partes, así que esto solo muerde con un formato exótico. Se decide una vez por
+// formato.
+static bool blit_linear_ok(VkFormat format) {
+    static std::map<VkFormat, bool> known;
+    static std::mutex known_mutex;
+    std::lock_guard lock(known_mutex);
+    if (auto it = known.find(format); it != known.end()) return it->second;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(vk()->gpu, format, &fp);
+    const bool ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+    known[format] = ok;
+    if (!ok) NVN_LOG("blit lineal: el formato %d no lo admite, NEAREST\n", static_cast<int>(format));
+    return ok;
+}
+
 bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
     if (t.image) return true;
     if (t.vk_failed || frame_ < t.retry_frame) return false;
@@ -4468,7 +4501,14 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
                    : 1;
     ii.mipLevels = std::max(t.desc.levels, 1);
     ii.arrayLayers = t.layers;
-    ii.samples = static_cast<VkSampleCountFlagBits>(std::max(t.desc.samples, 1));
+    const int wanted_samples = std::max(t.desc.samples, 1);
+    ii.samples = clamp_samples(wanted_samples, depth);
+    if (static_cast<int>(ii.samples) != wanted_samples) {
+        static std::set<std::pair<int, bool>> told;
+        if (told.insert({wanted_samples, depth}).second)
+            NVN_LOG("MSAA %dx (%s): la GPU no lo admite, %dx\n", wanted_samples, depth ? "profundidad" : "color",
+                    static_cast<int>(ii.samples));
+    }
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if (depth && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
@@ -5972,7 +6012,7 @@ bool Executor::ensure_render_pass(bool full_area, const cmd::SetRenderTargets* p
         ImageViewSpec spec;
         VkImageView iv = view(*t, v, ViewUse::Attachment, &spec);
         if (!iv) return VK_FORMAT_UNDEFINED;
-        const auto count = static_cast<VkSampleCountFlagBits>(std::max(t->desc.samples, 1));
+        const auto count = clamp_samples(std::max(t->desc.samples, 1), is_depth_format(spec.format));
         if (!views.empty() && samples != count) {
             NVN_LOG("incompatible framebuffer sample counts: %u and %u\n", unsigned(samples), unsigned(count));
             return VK_FORMAT_UNDEFINED;
@@ -10060,14 +10100,64 @@ VkPipeline Executor::compute_pipeline(const ProgramStage& cs, Layout& l) {
         h = hash_bytes(mine, sizeof mine);
     }
     if (auto it = compute_pipelines_.find(h); it != compute_pipelines_.end()) return it->second;
+    // (como las de gráficos: una que un worker está haciendo no para NvnSubmit — el dispatch se
+    // salta este frame, su llamador ya lo tolera ("sin pipeline") — en vez de compilarla aquí)
+    if (auto it = async_builds_.find(h); it != async_builds_.end()) {
+        if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            g_drop_stats.draws_skipped.fetch_add(1, std::memory_order_relaxed);
+            return VK_NULL_HANDLE;
+        }
+        PipelineBuild finished = it->second.get();
+        async_builds_.erase(it);
+        if (finished.pipeline) {
+            driver_cache_.note_created(frame_);
+            return compute_pipelines_[h] = finished.pipeline;
+        }
+        return compute_pipelines_[h] = VK_NULL_HANDLE;  // (el driver la rechazó: no se reintenta aquí)
+    }
     std::optional<PipelineBuild> warm;
     if (!per_stage_keys_ && !stripped) {
         LoadTimer timer(*this, kLdWarm);
-        warm = warm_take(h);
+        bool building = false;
+        warm = warm_take(h, &building);  // (antes esperaba a que el precalentado acabase: un frame parado)
+        if (building) {
+            g_drop_stats.draws_skipped.fetch_add(1, std::memory_order_relaxed);
+            return VK_NULL_HANDLE;
+        }
         if (warm && warm->pipeline) {
             ++prof_warm_taken_;
             return compute_pipelines_[h] = warm->pipeline;
         }
+    }
+    // (la del precalentado la rechazó con este mismo módulo: no se manda al worker para que falle igual)
+    const bool rejected_at_warmup = warm && warm->modules[S] == cs.cache_key;
+    bool known = false;
+    if (async_pipelines_ && !per_stage_keys_ && !stripped && !known_off_) {
+        if (known_frame_ != frame_) {
+            known_frame_ = frame_;
+            known_us_ = 0;
+        }
+        if (known_us_ < kKnownBudgetUs && pipeline_known(h)) known = true;
+    }
+    if (!known && async_pipelines_ && !per_stage_keys_ && !rejected_at_warmup) {
+        const VkShaderModule module = stripped ? cs.stripped_module : cs.module;
+        // (por valor: en un worker sobrevive a esta llamada; el módulo y el layout viven lo que el ejecutor)
+        const auto build = [this, module, layout = l.pipeline] {
+            PipelineBuild result;
+            result.status = driver_cache_.compile([&](VkPipelineCache cache) {
+                return make_compute_pipeline(module, layout, cache, result.pipeline);
+            });
+            return result;
+        };
+        hud::shader_queued();
+        g_drop_stats.pipelines_async.fetch_add(1, std::memory_order_relaxed);
+        g_drop_stats.draws_skipped.fetch_add(1, std::memory_order_relaxed);
+        async_builds_[h] = enqueue_pipeline(PipelineTask([build] {
+            PipelineBuild result = build();
+            hud::shader_done();
+            return result;
+        }), true);
+        return VK_NULL_HANDLE;
     }
     VkPipeline p = VK_NULL_HANDLE;
     const auto created_at = std::chrono::steady_clock::now();
@@ -10085,8 +10175,19 @@ VkPipeline Executor::compute_pipeline(const ProgramStage& cs, Layout& l) {
     const uint64_t created_us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - created_at).count();
     prof_pipeline_us_ += created_us;
-    g_drop_stats.pipelines_live.fetch_add(1, std::memory_order_relaxed);
-    g_drop_stats.pipelines_live_ns.fetch_add(created_us * 1000, std::memory_order_relaxed);
+    if (known) {
+        known_us_ += created_us;
+        g_drop_stats.pipelines_known.fetch_add(1, std::memory_order_relaxed);
+        g_drop_stats.pipelines_known_ns.fetch_add(created_us * 1000, std::memory_order_relaxed);
+        if (created_us > kKnownSlowUs && ++known_slow_ >= 3) {
+            known_off_ = true;
+            NVN_LOG("recorded pipelines: 3 took as long as a compile (the last %llu ms; pipelines.bin without them?), "
+                    "back to the background threads for this session\n", static_cast<unsigned long long>(created_us / 1000));
+        }
+    } else {
+        g_drop_stats.pipelines_live.fetch_add(1, std::memory_order_relaxed);
+        g_drop_stats.pipelines_live_ns.fetch_add(created_us * 1000, std::memory_order_relaxed);
+    }
     if (during_save || driver_cache_.reading()) note_pipeline_during_save(created_us);
     if (p) driver_cache_.note_created(frame_);
     if (p && (cs.cache_key.a | cs.cache_key.b) != 0 && !per_stage_keys_ && !stripped) {
@@ -11891,7 +11992,8 @@ PicturePath Executor::blit(Texture& t, const VkRect2D& crop, VkImage dst, VkForm
                                                                           : VK_NULL_HANDLE;
     // (the swapchain's images turned: the plain blit is a draw, which samples)
     const VkImageView source_view = present_rotate::degrees() ? (fsr_view ? fsr_view : view(t, {}, ViewUse::Sampled)) : VK_NULL_HANDLE;
-    return compose_picture(cmd, t.image, fsr_view, size, crop, dst, format, extent, filter_view, source_view);
+    return compose_picture(cmd, t.image, fsr_view, size, crop, dst, format, extent, filter_view, source_view,
+                           blit_linear_ok(t.vk_format));
 }
 
 // DEPURACIÓN: copia una textura de color a RGBA8 en la CPU y la guarda como PPM en <datos>/volcados.
@@ -13842,11 +13944,13 @@ void queue_present(Window& w, int index) { g_submit_queue.present(w, index); }
 void release_command_list(CommandList* list) { g_submit_queue.release(list); }
 
 void save_pipeline_cache_now() { g_executor.save_cache_now(); }
+void save_pipeline_cache_soon() { g_executor.save_cache_soon(); }
 
 // (2026-12-06) Nome C para o loader: a lib `nier` nunca linka libnnsdk.so — o loader resolve os
 // símbolos do nnsdk por nome via nnsdk_symbol() (loader/imports.cpp), como nnsdk_attach. Sem
 // linkage C o dlsym não acha a função (nome mangled em C++) e o link da `nier` quebra.
 extern "C" void nnsdk_save_pipeline_cache_now() { save_pipeline_cache_now(); }
+extern "C" void nnsdk_save_pipeline_cache_soon() { save_pipeline_cache_soon(); }
 
 void next_frame() {
     g_drop_stats.run_ns.fetch_add(g_executor.frame_run_ns_, std::memory_order_relaxed);

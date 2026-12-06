@@ -822,6 +822,10 @@ void on_cmd(android_app* app, int32_t cmd) {
         }
     } else if (cmd == APP_CMD_LOST_FOCUS) {
         forget_held_keys();  // (their releases go to the window that took the focus: the menu, the MOD UI)
+        // (2026-12-06) O app foi para o segundo plano e o sistema pode matar o processo sem passar
+        // por pump: salva a cache de pipelines agora, em segundo plano (não bloqueia o looper; sem
+        // pipelines novas não toca na SD). Via nnsdk_symbol(), como o save ao sair em pump().
+        if (auto save = reinterpret_cast<void (*)()>(nnsdk_symbol("nnsdk_save_pipeline_cache_soon"))) save();
     } else if (cmd == APP_CMD_TERM_WINDOW && g_cfg.native_window) {
         // Android destruye la ventana en cuanto volvemos de aquí: el presentador tiene que soltarla antes (como mucho
         // 1,5 s, para no bloquear la app; presenta cada 33 ms).

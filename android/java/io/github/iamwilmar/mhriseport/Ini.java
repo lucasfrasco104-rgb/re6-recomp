@@ -127,11 +127,14 @@ final class Ini {
     // SettingsMenu.saveLowEndPrev writes — so turning the preset off later puts back what the
     // player had (2026-12-06: before this the migration wrote low_end=1 with no snapshot, and
     // turning it off restored nothing). Only when no snapshot exists yet.
-    // v2 (2026-12-06): LSFG frame generation on by default (the single biggest visible FPS lever:
-    // the display can show ~60 fps from a 30 fps base; the input feel stays at the base FPS).
-    // It writes lsfg = 1 only when the ini doesn't name the switch and no <dados>/lsfg file
-    // exists — an explicit 0/1 (HUD "Frame gen" row, Drivers import) is never overridden, and
-    // turning it off in the HUD keeps working (it writes lsfg = 0).
+    // v2 (2026-12-06) is gone: it turned LSFG frame generation on by default (lsfg = 1 when the
+    // ini didn't name the switch and no <dados>/lsfg file existed). Reverted the same day — Eai
+    // doesn't want the input lag (frame generation shows the picture ~1 frame behind the game
+    // state), and the #80 log proved the built-in generator never generated in his session
+    // anyway (pace gate). Fresh installs now stay on the native default: LSFG off, until the
+    // player turns it on (HUD "Frame gen" row, Drivers import, or the <dados>/lsfg file).
+    // Installs that already ran v2 keep their opt_defaults_v2 marker (now an orphan key nothing
+    // reads) and whatever lsfg value they have; the player can still switch it off in the HUD.
     static void applyMaliDefaults(File folder, boolean maliGpu) {
         if (folder == null) return;
         Ini ini = new Ini(folder);
@@ -169,10 +172,6 @@ final class Ini {
                 ini.set("opt_profile", "mali");
             }
             ini.set("opt_defaults_profile", "1");
-        }
-        if (ini.get("opt_defaults_v2") == null) {
-            if (ini.get("lsfg") == null && !new File(folder, "lsfg").exists()) ini.set("lsfg", "1");
-            ini.set("opt_defaults_v2", "1");
         }
     }
 

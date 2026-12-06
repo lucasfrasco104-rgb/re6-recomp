@@ -12,7 +12,8 @@ namespace nvn {
 class DriverPipelineCache {
 public:
     void load();
-    void save(uint64_t frame);
+    // force: fuera del intervalo mínimo (al perder el foco: el proceso puede morir sin pasar por pump)
+    void save(uint64_t frame, bool force = false);
     // Al salir (android_main.cpp, pump): guarda lo nuevo ahora, en vez de esperar al próximo
     // guardado periódico. Síncrono: el proceso se acaba aquí.
     void save_now_sync();

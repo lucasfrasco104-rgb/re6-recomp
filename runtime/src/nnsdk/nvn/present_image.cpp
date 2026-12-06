@@ -75,7 +75,8 @@ void put_picture_scaled(VkCommandBuffer cmd, VkImage out, VkImageView out_view, 
 }
 
 PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr_view, VkExtent2D size, VkRect2D crop,
-                     VkImage target, VkFormat format, VkExtent2D extent, VkImageView filter_view, VkImageView source_view) {
+                     VkImage target, VkFormat format, VkExtent2D extent, VkImageView filter_view, VkImageView source_view,
+                     bool linear_filter) {
     const auto out = picture_rect(extent);
     constexpr VkImageSubresourceRange color{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     const bool turned = present_rotate::degrees() != 0;  // (then each path's draw clears around the picture)
@@ -102,7 +103,8 @@ PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr
     b.dstOffsets[0] = {out.offset.x, out.offset.y, 0};
     b.dstOffsets[1] = {out.offset.x + static_cast<int32_t>(out.extent.width),
                        out.offset.y + static_cast<int32_t>(out.extent.height), 1};
-    vkCmdBlitImage(cmd, source, VK_IMAGE_LAYOUT_GENERAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+    vkCmdBlitImage(cmd, source, VK_IMAGE_LAYOUT_GENERAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
+                   linear_filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     return PicturePath::Blit;
 }
 } // namespace nvn

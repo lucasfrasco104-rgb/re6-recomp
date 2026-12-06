@@ -40,7 +40,7 @@ enum class PicturePath { Clear, Blit, Fsr };
 // plain blit has to be a draw.
 PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr_view, VkExtent2D size, VkRect2D crop,
                      VkImage target, VkFormat format, VkExtent2D extent, VkImageView filter_view = VK_NULL_HANDLE,
-                     VkImageView source_view = VK_NULL_HANDLE);
+                     VkImageView source_view = VK_NULL_HANDLE, bool linear_filter = true);
 // The last step of FSR and of the picture filters: their finished picture (`out`, the size of `at`'s extent) onto the
 // swapchain image at `at`. A copy; with the images turned, a draw that turns it.
 void put_picture(VkCommandBuffer cmd, VkImage out, VkImageView out_view, VkImage target, VkFormat format, VkRect2D at);
