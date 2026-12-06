@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <cstring>
 
+#if defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include "nnsdk/nvn/bcn_tables.h"
 
 namespace nvn::bcn {
@@ -387,6 +391,40 @@ void decode(Kind kind, const uint8_t* blocks, uint32_t wb, uint32_t hb, uint8_t*
                 case kBC6HU: case kBC6HS: bc6h_block(b, half, kind == kBC6HS); break;
                 case kBC7: bc7_block(b, rgba); break;
                 default: return;
+            }
+            // Caminho rápido (o bloco inteiro está dentro da imagem): cada linha de 4 texels é um
+            // trecho contíguo — 16 bytes (RGBA8) ou 32 bytes (BC6H signed) — por isso 4 tiendas
+            // vectoriales em vez de 16 memcpy de 4/8 bytes com um chequeo de borde e um switch por
+            // texel. Os mesmos bytes, na mesma ordem: só muda como se escrevem (a matemática do
+            // decode não se toca). Os blocos do borde seguem pelo caminho escalar de sempre.
+            // BC6HU e BC5 ficam escalares: o primeiro empacota 11/11/10 por texel, o segundo
+            // entrelaça dois canais de matrizes separadas — nenhum dos dois é um trecho contíguo.
+            if (size_t{bx} * 4 + 4 <= width && size_t{by} * 4 + 4 <= height) {
+                if (kind == kBC1 || kind == kBC2 || kind == kBC3 || kind == kBC7) {
+#if defined(__ARM_NEON) && defined(__aarch64__)
+                    for (uint32_t y = 0; y < 4; y++) {
+                        uint8_t* row = out + (size_t{by} * 4 + y) * pitch + size_t{bx} * 16;
+                        vst1q_u8(row, vld1q_u8(&rgba[y * 4][0]));
+                    }
+                    continue;
+#endif
+                } else if (kind == kBC6HS) {
+#if defined(__ARM_NEON) && defined(__aarch64__)
+                    for (uint32_t y = 0; y < 4; y++) {
+                        uint8_t* row = out + (size_t{by} * 4 + y) * pitch + size_t{bx} * 32;
+                        const uint8_t* s = reinterpret_cast<const uint8_t*>(&half[y * 4][0]);
+                        vst1q_u8(row, vld1q_u8(s));
+                        vst1q_u8(row + 16, vld1q_u8(s + 16));
+                    }
+                    continue;
+#endif
+                } else if (kind == kBC4U || kind == kBC4S) {
+                    for (uint32_t y = 0; y < 4; y++) {
+                        uint8_t* row = out + (size_t{by} * 4 + y) * pitch + size_t{bx} * 4;
+                        std::memcpy(row, &ch[0][y * 4], 4);
+                    }
+                    continue;
+                }
             }
             for (uint32_t y = 0; y < 4; y++) {
                 const uint32_t ty = by * 4 + y;

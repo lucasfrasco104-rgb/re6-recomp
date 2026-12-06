@@ -4,6 +4,10 @@
 #include <bit>
 #include <cstring>
 
+#if defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 namespace nvn {
 
 namespace {
@@ -203,17 +207,41 @@ bool mapped_boxes(const TextureLayout& layout, const LevelLayout& level, size_t 
 namespace {
 // 16 bytes con dos cargas de 8 (ldp/stp, sin llamar a memcpy); true si eran todo ceros.
 inline bool copy16(uint8_t* dst, const uint8_t* src) {
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    // Uma carga/tienda vectorial de 16 bytes (ld1/st1) e o teste de zeros no mesmo vector
+    // (umaxv): o que o compilador já emite para um memcpy(16) em -O3, mas explícito, sem
+    // depender de o memcpy ter sido inlined. ld1/st1 aceitam endereços não alinhados no ARMv8.
+    const uint8x16_t v = vld1q_u8(src);
+    vst1q_u8(dst, v);
+    return vmaxvq_u8(v) == 0;
+#else
     uint64_t a, b;
     std::memcpy(&a, src, 8);
     std::memcpy(&b, src + 8, 8);
     std::memcpy(dst, &a, 8);
     std::memcpy(dst + 8, &b, 8);
     return (a | b) == 0;
+#endif
 }
 }  // namespace
 
 size_t count_zero_chunks(const uint8_t* p, size_t size) {
     size_t zeros = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    // De 4 em 4 trozos: 4 cargas vectoriales e um umaxv por trozo (o escalar fazia 2 cargas de 8
+    // + or por trozo). A contagem é por trozo, não por grupo: cada vector comprova-se à parte.
+    size_t k = 0;
+    for (; k + 64 <= size; k += 64) {
+        const uint8x16_t v0 = vld1q_u8(p + k);
+        const uint8x16_t v1 = vld1q_u8(p + k + 16);
+        const uint8x16_t v2 = vld1q_u8(p + k + 32);
+        const uint8x16_t v3 = vld1q_u8(p + k + 48);
+        zeros += (vmaxvq_u8(v0) == 0) + (vmaxvq_u8(v1) == 0) + (vmaxvq_u8(v2) == 0) +
+                 (vmaxvq_u8(v3) == 0);
+    }
+    for (; k + 16 <= size; k += 16) zeros += vmaxvq_u8(vld1q_u8(p + k)) == 0;
+    return zeros;
+#else
     for (size_t k = 0; k + 16 <= size; k += 16) {
         uint64_t a, b;
         std::memcpy(&a, p + k, 8);
@@ -221,6 +249,7 @@ size_t count_zero_chunks(const uint8_t* p, size_t size) {
         zeros += (a | b) == 0;
     }
     return zeros;
+#endif
 }
 
 // Por GOBs enteros: cada fila de 64 bytes de un GOB son sus 4 sectores de 16 en +0, +32, +256 y +288 (column() con
@@ -238,10 +267,58 @@ void deswizzle_rows(const LevelLayout& level, uint32_t bpb, const uint8_t* src, 
     size_t zeros = 0;
     if (!level.height_blocks) return;
     row_end = std::min(row_end, size_t{std::max(level.depth, 1u)} * level.height_blocks);
-    for (size_t r = row_begin; r < row_end; r++) {
+    for (size_t r = row_begin; r < row_end;) {
         const uint32_t z = static_cast<uint32_t>(r / level.height_blocks), y = static_cast<uint32_t>(r % level.height_blocks);
         uint8_t* out = dst + r * s.row_bytes;  // (z * height_blocks + y) filas
         const uint8_t* in = src + s.row(y, z);
+#if defined(__ARM_NEON) && defined(__aarch64__)
+        // Par de filas de um mesmo GOB (y par, y+1 no mesmo corte): a fila y+1 está 16 bytes
+        // depois da y dentro do GOB (row() só muda em (in_y/2)*64 + (in_y%2)*16), por isso os 8
+        // trozos de 16 bytes das duas filas são duas carreiras contíguas de 64 bytes do GOB,
+        // [+0,+64) e [+256,+320). 2 cargas de 64 bytes (ld1 x4) + 8 tiendas de 16, em vez de
+        // 8 copy16 (8 ldp + 8 stp), e um só cálculo de row() por par. A permutação é fixa e não
+        // toca nos dados: bit a bit igual ao caminho escalar. A cola (< um GOB) segue trozo a
+        // trozo, como antes. Sem par (fila ímpar, última fila de um corte ímpar, fim do intervalo
+        // do RowPool): fila solta, pelo caminho de sempre.
+        if ((y & 1) == 0 && y + 1 < level.height_blocks && r + 1 < row_end) {
+            uint8_t* out1 = out + s.row_bytes;
+            const uint8_t* gob = in;
+            const bool count = zero_chunks != nullptr;
+            for (uint32_t g = 0; g < full; g++, gob += s.block_size, out += kGobWidth, out1 += kGobWidth) {
+                if (g + 1 < full) {  // o GOB seguinte, uma volta antes (as suas duas carreiras usadas)
+                    __builtin_prefetch(gob + s.block_size);
+                    __builtin_prefetch(gob + s.block_size + 256);
+                }
+                const uint8x16x4_t lo = vld1q_u8_x4(gob);        // trozos +0, +16, +32, +48
+                const uint8x16x4_t hi = vld1q_u8_x4(gob + 256);  // trozos +256, +272, +288, +304
+                vst1q_u8(out, lo.val[0]);       // fila y: +0
+                vst1q_u8(out + 16, lo.val[2]);   // fila y: +32
+                vst1q_u8(out + 32, hi.val[0]);   // fila y: +256
+                vst1q_u8(out + 48, hi.val[2]);   // fila y: +288
+                vst1q_u8(out1, lo.val[1]);       // fila y+1: +16
+                vst1q_u8(out1 + 16, lo.val[3]);  // fila y+1: +48
+                vst1q_u8(out1 + 32, hi.val[1]);  // fila y+1: +272
+                vst1q_u8(out1 + 48, hi.val[3]);  // fila y+1: +304
+                if (count)
+                    zeros += (vmaxvq_u8(lo.val[0]) == 0) + (vmaxvq_u8(lo.val[1]) == 0) +
+                             (vmaxvq_u8(lo.val[2]) == 0) + (vmaxvq_u8(lo.val[3]) == 0) +
+                             (vmaxvq_u8(hi.val[0]) == 0) + (vmaxvq_u8(hi.val[1]) == 0) +
+                             (vmaxvq_u8(hi.val[2]) == 0) + (vmaxvq_u8(hi.val[3]) == 0);
+            }
+            for (uint32_t x = full * kGobWidth; x < s.row_bytes; x += 16, out += 16, out1 += 16) {
+                const uint32_t n = std::min<uint32_t>(16, s.row_bytes - x);
+                if (n == 16) {
+                    zeros += copy16(out, in + s.column(x));
+                    zeros += copy16(out1, in + 16 + s.column(x));
+                } else {
+                    std::memcpy(out, in + s.column(x), n);
+                    std::memcpy(out1, in + 16 + s.column(x), n);
+                }
+            }
+            r += 2;
+            continue;
+        }
+#endif
         const uint8_t* gob = in;
         for (uint32_t g = 0; g < full; g++, gob += s.block_size, out += kGobWidth) {
             zeros += copy16(out, gob);
@@ -256,6 +333,7 @@ void deswizzle_rows(const LevelLayout& level, uint32_t bpb, const uint8_t* src, 
             else
                 std::memcpy(out, in + s.column(x), n);
         }
+        r++;
     }
     if (zero_chunks) *zero_chunks += zeros;
 }

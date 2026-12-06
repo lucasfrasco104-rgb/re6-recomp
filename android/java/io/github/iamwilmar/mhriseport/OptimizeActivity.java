@@ -387,14 +387,14 @@ public final class OptimizeActivity extends Activity {
         return (pct >= 0 ? pct + "%   " : "") + time;
     }
 
-    // The port's version (AndroidManifest's versionName, 0.2.4): the Figma frame shows V0.9,
+    // The port's version (AndroidManifest's versionName, 0.2.5): the Figma frame shows V0.9,
     // which is not a real version — the real one is shown instead.
     private String appVersion() {
         try {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return v != null ? v : "0.2.4";
+            return v != null ? v : "0.2.5";
         } catch (Exception e) {
-            return "0.2.4";
+            return "0.2.5";
         }
     }
 
