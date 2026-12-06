@@ -15,6 +15,10 @@ struct NnsdkInput {
     // soltado, para que un toque más corto que un frame no se pierda entre dos lecturas del juego.
     std::atomic<uint64_t> latched{0};
     std::atomic<int64_t> latched_until_ns{0};
+    // Intervalo real entre frames (ns), escrito por log_pace (nvn/window.cpp) a cada present e lido
+    // por latch(): a 5 fps um toque de 60 ms some entre duas amostras do menu, entao o latch precisa
+    // cobrir o frame medido, nao um valor fixo. Default 33 ms (30 fps) ate o primeiro present.
+    std::atomic<int64_t> frame_interval_ns{33'333'333};
     // La pantalla táctil, para el panel del HUD (nvn/hud.cpp): el último toque de un dedo. Dónde se posó y por dónde va
     // (o dónde se levantó), en píxeles de la ventana: x en los 32 bits bajos, y en los altos. touch_state: 1 posado,
     // 0 levantado, 2 cancelado. touch_serial sube al posarse cada toque nuevo, después de escribir lo demás.

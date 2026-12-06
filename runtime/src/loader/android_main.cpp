@@ -485,7 +485,17 @@ void latch(uint64_t bits) {
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     g_input.latched |= bits;
-    g_input.latched_until_ns = int64_t{ts.tv_sec} * 1'000'000'000 + ts.tv_nsec + 60'000'000;  // ~4 frames
+    // (menu stacking, 2026-12-06) O latch era 60 ms fixos (~4 frames a 60 fps, menos de 1 frame
+    // a 5 fps): a 5-6 fps um toque curto caia entre duas amostras do menu e se perdia, e o usuario
+    // apertava de novo — cada aperto que caia abria mais um painel do menu radial. Agora cobre
+    // 1,5 frame medido (log_pace escreve frame_interval_ns a cada present), com piso de 60 ms e
+    // teto de 500 ms: a 60 fps continua ~60 ms, a 5 fps cobre o frame inteiro, e um toque nunca
+    // vira hold longo. Cada aperto continua sendo exatamente uma borda na visao do jogo.
+    const int64_t frame = g_input.frame_interval_ns.load(std::memory_order_relaxed);
+    int64_t hold = frame > 0 ? frame * 3 / 2 : 60'000'000;
+    if (hold < 60'000'000) hold = 60'000'000;
+    if (hold > 500'000'000) hold = 500'000'000;
+    g_input.latched_until_ns = int64_t{ts.tv_sec} * 1'000'000'000 + ts.tv_nsec + hold;
 }
 
 // La zona muerta radial: dentro, quieto; fuera, de 0 a 1 otra vez, para no perder la finura cerca del centro

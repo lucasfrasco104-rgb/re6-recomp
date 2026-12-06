@@ -781,6 +781,10 @@ void log_pace(const nvn::Window& w) {
     const clock::time_point now = clock::now();
     const uint64_t gap = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_present).count());
     last_present = now;
+    // (menu stacking, 2026-12-06) O intervalo real entre frames, para o latch da entrada (host.h).
+    // log_pace corre uma vez por frame, entao gap e o intervalo medido — nao o alvo do governador
+    // (g_frame_period_ns), que a 5 fps reais com cap de 30 diz 33 ms e nao cobre o frame.
+    if (nnsdk::host().input) nnsdk::host().input->frame_interval_ns.store(static_cast<int64_t>(gap), std::memory_order_relaxed);
     frames++;
     if (gap > 40'000'000) slow++;
     worst_ns = std::max(worst_ns, gap);

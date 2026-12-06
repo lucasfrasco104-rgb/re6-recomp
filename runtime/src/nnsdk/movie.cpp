@@ -363,8 +363,13 @@ struct Decoder::Impl {
         Impl* d;
         bool ok;
         explicit Use(Impl* d_) : d(d_) {
+            // (crash AudioVideoInput 2026-12-06) Checar closing e incrementar in_use nao e
+            // atomico: o destrutor podia ver in_use == 0 e apagar Impl no intervalo entre o
+            // check e o incremento. Incrementa primeiro e checa depois: se closing ja estava
+            // posto, desfaz e recusa sem tocar em Impl; se nao, o destrutor ve in_use > 0 e espera.
+            d->in_use.fetch_add(1, std::memory_order_acq_rel);
             ok = !d->closing.load(std::memory_order_acquire);
-            if (ok) d->in_use.fetch_add(1, std::memory_order_relaxed);
+            if (!ok) d->in_use.fetch_sub(1, std::memory_order_relaxed);
         }
         ~Use() {
             if (ok) d->in_use.fetch_sub(1, std::memory_order_relaxed);
@@ -376,8 +381,11 @@ struct Decoder::Impl {
         Impl* d;
         bool ok;
         explicit CallbackUse(Impl* d_) : d(d_) {
+            // (mesmo que Use: incrementar antes de checar closing, para o destrutor nao apagar
+            // Impl com um callback a comecar.)
+            d->callbacks.fetch_add(1, std::memory_order_acq_rel);
             ok = !d->closing.load(std::memory_order_acquire);
-            if (ok) d->callbacks.fetch_add(1, std::memory_order_relaxed);
+            if (!ok) d->callbacks.fetch_sub(1, std::memory_order_relaxed);
         }
         ~CallbackUse() {
             if (ok) d->callbacks.fetch_sub(1, std::memory_order_relaxed);
@@ -624,11 +632,11 @@ Decoder::~Decoder() {
     // 2 frames when the logo was skipped). The wait is bounded (1 s): a stuck caller is logged and the
     // teardown goes on, rather than hanging the game thread forever.
     impl_->closing.store(true, std::memory_order_release);
-    for (int i = 0; i < 1000 && (impl_->in_use.load(std::memory_order_relaxed) > 0 ||
-                                 impl_->callbacks.load(std::memory_order_relaxed) > 0);
+    for (int i = 0; i < 1000 && (impl_->in_use.load(std::memory_order_acquire) > 0 ||
+                                 impl_->callbacks.load(std::memory_order_acquire) > 0);
          ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    if (impl_->in_use.load(std::memory_order_relaxed) > 0 || impl_->callbacks.load(std::memory_order_relaxed) > 0)
+    if (impl_->in_use.load(std::memory_order_acquire) > 0 || impl_->callbacks.load(std::memory_order_acquire) > 0)
         printf("[movie] decoder #%d: destruido com chamadas em curso (em uso %d, callbacks %d)\n", impl_->id,
                impl_->in_use.load(std::memory_order_relaxed), impl_->callbacks.load(std::memory_order_relaxed));
     impl_->clear_queues();
@@ -642,8 +650,14 @@ Decoder::~Decoder() {
         // Stop for the software path too (before, only the hardware codec was stopped): flush what is in
         // flight, then close. sw_decode runs synchronously under impl_->m in SendInputBufferForDecode, so
         // after the wait above no thread is inside it.
-        movie_ff::sw_flush(impl_->sw);
-        movie_ff::sw_close(impl_->sw);
+        // (crash AudioVideoInput 2026-12-06) A espera acima e limitada (1 s) e o Use tinha uma janela
+        // check-then-increment: segurar m aqui faz o flush/close esperar um sw_decode em voo em vez de
+        // correr contra ele. clear_queues() acima ja soltou m, entao nao ha double-lock.
+        {
+            std::lock_guard lock(impl_->m);
+            movie_ff::sw_flush(impl_->sw);
+            movie_ff::sw_close(impl_->sw);
+        }
         impl_->sw = nullptr;
     }
     if (impl_->codec) {
@@ -802,7 +816,16 @@ Status Decoder::Stop() {
     // quando ele existe), entao nao e mais um crash - mas o flag passa a dizer a verdade, e o
     // flush do FFmpeg aqui espelha o destrutor e o Flush(): nada decodificado fica pendurado
     // depois do Stop para reaparecer no proximo Start sem Configure.
-    if (impl_->sw) movie_ff::sw_flush(impl_->sw);
+    // (crash AudioVideoInput 2026-12-06, decoder #2 Stop com 0 frames) O flush aqui corria sem
+    // impl_->m, enquanto o sw_decode corre sincrono sob impl_->m em SendInputBufferForDecode: o fio
+    // de leitura (Stop) e o fio de trabalho (decode) batiam no mesmo AVCodecContext ao mesmo tempo,
+    // e o FFmpeg nao e thread-safe para flush + decode. Segurar m serializa os dois: o Stop espera
+    // o frame em voo terminar e so entao flusheia. O clear_queues() abaixo pega m internamente, mas
+    // este lock ja foi solto aqui — e Stop nunca e chamado com m preso (entrada publica da API).
+    if (impl_->sw) {
+        std::lock_guard lock(impl_->m);
+        movie_ff::sw_flush(impl_->sw);
+    }
     if (impl_->codec && !impl_->stopped) AMediaCodec_stop(impl_->codec);
     impl_->stopped = true;  // (a stopped codec needs Configure again, which clears it)
     impl_->clear_queues();
@@ -1193,8 +1216,11 @@ struct Extractor::Impl {
         Impl* d;
         bool ok;
         explicit Use(Impl* d_) : d(d_) {
+            // (crash AudioVideoInput 2026-12-06) Mesmo que Decoder::Impl::Use: incrementar antes de
+            // checar closing, para o destrutor nao apagar Impl com uma chamada publica a comecar.
+            d->in_use.fetch_add(1, std::memory_order_acq_rel);
             ok = !d->closing.load(std::memory_order_acquire);
-            if (ok) d->in_use.fetch_add(1, std::memory_order_relaxed);
+            if (!ok) d->in_use.fetch_sub(1, std::memory_order_relaxed);
         }
         ~Use() {
             if (ok) d->in_use.fetch_sub(1, std::memory_order_relaxed);
