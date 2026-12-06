@@ -50,12 +50,12 @@ uint32_t find_memory(uint32_t bits, VkMemoryPropertyFlags props) {
     return UINT32_MAX;
 }
 
-constexpr uint32_t kW = 44, kH = 26;       // en píxeles del swapchain (1920x1080): solo el número, que no estorbe
-constexpr int32_t kX = 8, kY = 8;          // esquina superior izquierda
-// The overlay with its other lines: a box at most this big (scale-2 text, 12 x 20 pixels a character and a line;
-// the FPS line is scale 3, and the dynamic resolution line makes nine lines at most)
-constexpr uint32_t kStatsW = 360, kStatsH = 210;
-constexpr int kStatsPad = 8, kStatsLines = 9;
+constexpr uint32_t kW = 96, kH = 56;        // en píxeles del swapchain (1920x1080): solo el número, más grande que antes
+constexpr int32_t kX = 8, kY = 8;           // esquina superior izquierda
+// The overlay with its other lines: a box at most this big. The FPS is scale 5 (25 x 35 a digit) and the rest
+// rides in pills (name scale 1, value scale 2); all nine pills at once make at most 640 wide, 160 tall.
+constexpr uint32_t kStatsW = 640, kStatsH = 160;
+constexpr int kStatsPad = 10;
 std::atomic<int> g_building{0};  // pipelines in the background threads (shader_queued / shader_done)
 // El panel de ajustes (ver hud.h): un cajón que sale del borde derecho, de un tercio del ancho de la pantalla y toda su
 // altura, con una fila por ajuste.
@@ -100,6 +100,25 @@ constexpr Rgba kBack{12, 12, 14, 255};
 constexpr Rgba kGood{80, 210, 110, 255}, kWarn{235, 195, 60, 255}, kBad{235, 80, 70, 255};
 constexpr Rgba kEdge{58, 58, 66, 255}, kText{232, 232, 238, 255}, kOff{74, 74, 84, 255}, kKnob{240, 240, 244, 255};
 constexpr Rgba kDim{150, 150, 160, 255}, kLine{34, 34, 40, 255};
+
+// THEME — todos los colores del panel de rendimiento, en un solo sitio. La estética es "Neon Biohazard"
+// (la aprobada por Eai, 2026-12-05): cristal casi negro, esquinas cortadas en ángulo, borde fino con degradado
+// del morado grafiti al cian hielo, pastillas con el nombre en cian y el valor en blanco.
+// El panel se copia opaco sobre el swapchain (vkCmdCopyBufferToImage, sin mezcla alfa), así que estos son los
+// valores RGB finales en pantalla: ni el cristal es translúcido de verdad ni hay brillo/bloom, por más que el
+// mockup lo parezca. Cambiar de paleta es cambiar una línea por color, aquí, sin tocar el dibujo.
+// (El cajón lateral de ajustes sigue usando kBack/kEdge/kText/kGood: no es este panel.)
+constexpr Rgba kHudBack{10, 12, 20, 255};        // fondo del panel: casi negro, con un punto de azul
+constexpr Rgba kHudChip{16, 20, 32, 255};        // fondo de cada pastilla: un poco más claro que el panel
+constexpr Rgba kHudGradA{168, 85, 247, 255};     // degradado del borde: morado grafiti (abajo a la izquierda)
+constexpr Rgba kHudGradB{64, 224, 255, 255};     // degradado del borde: cian hielo (arriba a la derecha)
+constexpr Rgba kHudFps{235, 245, 255, 255};      // el número de FPS cuando va a su ritmo: blanco hielo
+constexpr Rgba kHudFpsLabel{64, 224, 255, 255};  // "FPS" junto al número, y el nombre de cada pastilla
+constexpr Rgba kHudTabText{216, 130, 250, 255};  // la pestaña "NEON BIOHAZARD": rosa morado
+constexpr Rgba kHudText = kText;   // los valores de las pastillas, en blanco
+constexpr Rgba kHudDim = kDim;     // valores que no se pueden leer, o en reposo
+constexpr Rgba kHudWarn = kWarn;   // ámbar: va corto, o un valor al límite
+constexpr Rgba kHudBad = kBad;     // rojo: va mal, o un valor crítico
 
 // Los textos del panel, en español si el sistema está en español y en inglés si no.
 bool spanish() {
@@ -235,14 +254,17 @@ private:
             if (tv != tv_) tv_ = tv, panel_dirty_ = true;
             const bool fg = nnsdk::ini::on("lsfg");
             if (fg != fg_) fg_ = fg, panel_dirty_ = true;
+            const bool hc = nnsdk::ini::on("hud_compact");
+            if (hc != compact_) compact_ = hc, panel_dirty_ = true;
         }
     }
-    // Las filas del panel, en orden: el contador de FPS y la generación de frames siempre; el modo TV si el port lo tiene;
-    // cambiar de carpeta si la app tiene pantalla de inicio.
-    enum RowId { kRowFps, kRowFg, kRowTv, kRowFolder };
+    // Las filas del panel, en orden: el contador de FPS, el modo del HUD (compacto o completo) y la generación
+    // de frames siempre; el modo TV si el port lo tiene; cambiar de carpeta si la app tiene pantalla de inicio.
+    enum RowId { kRowFps, kRowHud, kRowFg, kRowTv, kRowFolder };
     static int rows(RowId* out) {
         int n = 0;
         out[n++] = kRowFps;
+        out[n++] = kRowHud;
         out[n++] = kRowFg;
         if (has_tv()) out[n++] = kRowTv;
         if (has_setup()) out[n++] = kRowFolder;
@@ -308,9 +330,10 @@ private:
                     } else {
                         touched_at_ = now;
                         const int row = t.y >= kPanelHeader ? (t.y - kPanelHeader) / kPanelRow : -1;
-                        RowId ids[4];
+                        RowId ids[5];
                         if (row >= 0 && row < rows(ids)) {
                             if (ids[row] == kRowFps) set_hidden(!hidden_);
+                            else if (ids[row] == kRowHud) set_compact(!compact_);
                             else if (ids[row] == kRowFg) set_fg(!fg_);
                             else if (ids[row] == kRowTv) set_tv(!tv_);
                             else set_choose_folder(!choose_folder_);
@@ -348,6 +371,14 @@ private:
         panel_dirty_ = true;
         nnsdk::ini::set("lsfg", on ? "1" : "0");
         NVN_LOG("hud: frame generation %s from the panel\n", on ? "on" : "off");
+    }
+    // "Modo del HUD": compacto (solo el FPS grande y las pastillas del frame: DR, ms, 1 % low) o completo.
+    // hud_compact en mhr.ini, en vivo (NVN_FLAG lo relee cada segundo) y guardado para la próxima vez.
+    void set_compact(bool on) {
+        compact_ = on;
+        panel_dirty_ = true;
+        nnsdk::ini::set("hud_compact", on ? "1" : "0");
+        NVN_LOG("hud: modo compacto %s desde el panel\n", on ? "sí" : "no");
     }
     // "TV mode": with tv_mode in mhr.ini the game thinks it's docked (more resolution, Pro Controller) from the next
     // time it opens; the mode is decided at start-up (nnsdk::tv_mode).
@@ -450,10 +481,12 @@ private:
             bool on;
         };
         const Row all[] = {{"CONTADOR DE FPS", "FPS COUNTER", nullptr, nullptr, !hidden_},
+                           {"MODO DO HUD", "HUD MODE", compact_ ? "COMPACTO" : "COMPLETO",
+                            compact_ ? "COMPACT" : "FULL", compact_},
                            {"GENERAR FRAMES", "FRAME GEN", "X2 A 60 FPS", "X2 TO 60 FPS", fg_},
                            {"MODO TV", "TV MODE", "AL ABRIR LA APP", "AT NEXT START", tv_},
                            {"CAMBIAR CARPETA", "CHANGE FOLDER", "AL ABRIR LA APP", "AT NEXT START", choose_folder_}};
-        RowId ids[4];
+        RowId ids[5];
         const int count = rows(ids);
         int y = kPanelHeader;
         for (int k = 0; k < count; k++) {
@@ -596,100 +629,217 @@ private:
             low_fps_ = sorted[at] > 0 ? static_cast<float>(1000.0 / sorted[at]) : 0.0f;
         }
     }
-    // The box: the FPS (in its colour, bigger than the rest so it reads at a glance) and each line that's on.
-    // bw, bh: the part of the buffer drawn. Lines have their own scale (the FPS one is 3, the rest 2).
+    // El panel "Neon Biohazard": el FPS grande arriba y, debajo, una fila de pastillas con el resto
+    // (DR, ms, 1 % low, CPU, GPU, RAM, HEAT y, si hace falta, SHADERS o DEBUG). Compacto (hud_compact en
+    // mhr.ini, o el cajón lateral) solo trae el FPS y las pastillas del frame (DR, ms, 1 % low).
+    // Esquinas cortadas en ángulo y borde con degradado morado → cian, como el mockup aprobado; el cristal
+    // no es translúcido de verdad (la copia al swapchain es opaca) ni hay brillo: es el RGB de THEME.
+    // bw, bh: la parte del buffer dibujada.
     void draw_stats(Rgba* px, bool bgra, uint32_t* bw, uint32_t* bh) {
         if (last_real_ - text_at_ > 250000000 || !text_at_) {
             text_at_ = last_real_;
             shown_ = static_cast<int>(reals_.size() + generated_.size());
         }
-        struct Line {
-            char text[40];
-            Rgba color;
-            int scale = 2;
-        };
-        Line lines[kStatsLines];
-        int n = 0;
+        const bool compact = NVN_FLAG("hud_compact");
+        // -- textos --
+        char fps_num[8];
+        snprintf(fps_num, sizeof fps_num, "%d", std::min(shown_, 999));
         const int target = generated_.empty() ? 30 : 60;
-        const Rgba fps_color = shown_ >= target - 1 ? kGood : shown_ >= target * 5 / 6 ? kWarn : kBad;
-        if (generated_.empty()) snprintf(lines[n].text, sizeof lines[n].text, "%d FPS", std::min(shown_, 999));
-        else snprintf(lines[n].text, sizeof lines[n].text, "%d FPS  %d REAL", std::min(shown_, 999),
-                      static_cast<int>(reals_.size()));
-        lines[n].scale = 3;
-        lines[n++].color = fps_color;
-        // The dynamic resolution governor (window.cpp, dynres_re6): which level the game is running at, so the
-        // player sees the picture is stepped down on purpose — and that the shadows are off while at 0,50x.
+        const Rgba fps_color = shown_ >= target - 1 ? kHudFps : shown_ >= target * 5 / 6 ? kHudWarn : kHudBad;
+        char real_part[16] = "";
+        if (!generated_.empty())
+            snprintf(real_part, sizeof real_part, "  %d REAL", static_cast<int>(reals_.size()));
+        // -- pastillas: nombre arriba (pequeño, cian), valor abajo (más grande, blanco) --
+        struct Chip {
+            char label[10];
+            char value[16];
+            int alert;  // 0 normal, 1 ámbar, 2 rojo: tiñe el valor y el borde de la pastilla
+        };
+        Chip chips[9];
+        int nchips = 0;
+        // La resolución dinámica (window.cpp, dynres_re6): a qué nivel va el juego. A 0,50x las sombras están
+        // apagadas, y la pastilla lo avisa en ámbar (antes era la línea "DR 0,50X SEM SOMBRAS").
         if (const int level = nvn::dynres_level(); level == 75 || level == 50) {
-            if (level == 50) snprintf(lines[n].text, sizeof lines[n].text, "DR 0,50x SEM SOMBRAS");
-            else snprintf(lines[n].text, sizeof lines[n].text, "DR 0,75x");
-            lines[n++].color = kWarn;
+            snprintf(chips[nchips].label, sizeof chips[0].label, "DR");
+            snprintf(chips[nchips].value, sizeof chips[0].value, level == 50 ? "0.50x" : "0.75x");
+            chips[nchips].alert = level == 50 ? 1 : 0;
+            nchips++;
         }
         if (!NVN_FLAG("no_hud_frametime")) {
-            snprintf(lines[n].text, sizeof lines[n].text, "%.1f MS  1%% LOW %.0f", frame_ms_, low_fps_);
-            lines[n++].color = kText;
+            snprintf(chips[nchips].label, sizeof chips[0].label, "MS");
+            snprintf(chips[nchips].value, sizeof chips[0].value, "%.1f", frame_ms_);
+            chips[nchips].alert = 0;
+            nchips++;
+            snprintf(chips[nchips].label, sizeof chips[0].label, "1%% LOW");
+            snprintf(chips[nchips].value, sizeof chips[0].value, "%.0f", low_fps_);
+            chips[nchips].alert = 0;
+            nchips++;
         }
-        if (!NVN_FLAG("no_hud_cpu")) {
-            if (cpu_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "CPU %d%%", cpu_);
-            else snprintf(lines[n].text, sizeof lines[n].text, "CPU --");
-            lines[n++].color = cpu_ >= 85 ? kWarn : kText;
+        if (!compact) {
+            if (!NVN_FLAG("no_hud_cpu")) {
+                snprintf(chips[nchips].label, sizeof chips[0].label, "CPU");
+                if (cpu_ >= 0) snprintf(chips[nchips].value, sizeof chips[0].value, "%d%%", cpu_);
+                else snprintf(chips[nchips].value, sizeof chips[0].value, "--");
+                chips[nchips].alert = cpu_ >= 85 ? 1 : 0;
+                nchips++;
+            }
+            if (!NVN_FLAG("no_hud_gpu")) {
+                snprintf(chips[nchips].label, sizeof chips[0].label, "GPU");
+                if (gpu_ >= 0) snprintf(chips[nchips].value, sizeof chips[0].value, "%d%%", gpu_);
+                else snprintf(chips[nchips].value, sizeof chips[0].value, "N/A");
+                chips[nchips].alert = gpu_ >= 95 ? 1 : 0;
+                nchips++;
+            }
+            if (!NVN_FLAG("no_hud_ram")) {
+                snprintf(chips[nchips].label, sizeof chips[0].label, "RAM");
+                snprintf(chips[nchips].value, sizeof chips[0].value, "%.1f GB", ram_app_);
+                chips[nchips].alert = ram_total_ > 0 && ram_used_ > ram_total_ * 0.9f ? 1 : 0;
+                nchips++;
+            }
+            if (!NVN_FLAG("no_hud_heat")) {
+                const float h = nvn::thermal_headroom();
+                snprintf(chips[nchips].label, sizeof chips[0].label, "HEAT");
+                if (h >= 0.0f) snprintf(chips[nchips].value, sizeof chips[0].value, "%d%%",
+                                        static_cast<int>(h * 100.0f + 0.5f));
+                else snprintf(chips[nchips].value, sizeof chips[0].value, "N/A");
+                chips[nchips].alert = h >= 0.95f ? 2 : h >= 0.8f ? 1 : 0;
+                nchips++;
+            }
+            if (!NVN_FLAG("no_hud_shaders")) {
+                const int building = g_building.load(std::memory_order_relaxed);
+                if (building > 0) {  // en reposo no hay pastilla: que no esté ya dice que es 0
+                    snprintf(chips[nchips].label, sizeof chips[0].label, "SHADERS");
+                    snprintf(chips[nchips].value, sizeof chips[0].value, "%d", std::max(building, 0));
+                    chips[nchips].alert = 1;
+                    nchips++;
+                }
+            }
+            // Debug → Detailed log o GPU breadcrumbs: el juego va a un tercio de su velocidad o menos con
+            // cualquiera de los dos, y parece stutter y pocos FPS. Dicho aquí, para que no se tome por que
+            // el port va lento.
+            if (NVN_FLAG("verbose_log") || NVN_FLAG("breadcrumbs") || NVN_FLAG("breadcrumbs_compute") ||
+                NVN_FLAG("breadcrumbs_light")) {
+                snprintf(chips[nchips].label, sizeof chips[0].label, "DEBUG");
+                snprintf(chips[nchips].value, sizeof chips[0].value, "SLOW");
+                chips[nchips].alert = 2;
+                nchips++;
+            }
         }
-        if (!NVN_FLAG("no_hud_gpu")) {
-            if (gpu_ >= 0) snprintf(lines[n].text, sizeof lines[n].text, "GPU %d%%", gpu_);
-            else snprintf(lines[n].text, sizeof lines[n].text, "GPU N/A");
-            lines[n++].color = gpu_ >= 95 ? kWarn : gpu_ < 0 ? kDim : kText;
+        // -- medidas --
+        // (cada pastilla: nombre escala 1, valor escala 2; 3 de margen, 2 entre las líneas)
+        const int chip_h = 3 + 7 + 2 + 14 + 3;
+        int chips_w = 0;
+        for (int k = 0; k < nchips; k++) {
+            const int cw = std::max(static_cast<int>(strlen(chips[k].label)) * 6,
+                                    static_cast<int>(strlen(chips[k].value)) * 12) +
+                           2 * 4;
+            chips_w += cw + (k ? 4 : 0);
         }
-        if (!NVN_FLAG("no_hud_ram")) {
-            snprintf(lines[n].text, sizeof lines[n].text, "RAM %.1f GB  %.1f/%.1f", ram_app_, ram_used_, ram_total_);
-            lines[n++].color = ram_total_ > 0 && ram_used_ > ram_total_ * 0.9f ? kWarn : kText;
-        }
-        if (!NVN_FLAG("no_hud_heat")) {  // (Android's thermal headroom: 100 % is where it starts to throttle hard)
-            const float h = nvn::thermal_headroom();
-            if (h >= 0.0f) snprintf(lines[n].text, sizeof lines[n].text, "HEAT %d%%", static_cast<int>(h * 100.0f + 0.5f));
-            else snprintf(lines[n].text, sizeof lines[n].text, "HEAT N/A");
-            lines[n++].color = h >= 0.95f ? kBad : h >= 0.8f ? kWarn : h < 0.0f ? kDim : kText;
-        }
-        if (!NVN_FLAG("no_hud_shaders")) {
-            const int building = g_building.load(std::memory_order_relaxed);
-            snprintf(lines[n].text, sizeof lines[n].text, "SHADERS %d", std::max(building, 0));
-            lines[n++].color = building > 0 ? kWarn : kDim;
-        }
-        // Debug → Detailed log or GPU breadcrumbs left on: the game runs at a third of its speed or less with either,
-        // which looks like stutter and a low frame rate. Said here, so it isn't taken for the port being slow.
-        if (n < kStatsLines && (NVN_FLAG("verbose_log") || NVN_FLAG("breadcrumbs") || NVN_FLAG("breadcrumbs_compute") ||
-                                NVN_FLAG("breadcrumbs_light"))) {
-            snprintf(lines[n].text, sizeof lines[n].text, "DEBUG ON  SLOW");
-            lines[n++].color = kBad;
-        }
-        size_t widest = 0;
-        int tall = 0;
-        for (int k = 0; k < n; k++) {
-            widest = std::max(widest, strlen(lines[k].text) * 6 * static_cast<size_t>(lines[k].scale));
-            tall += 7 * lines[k].scale + 6;  // (a line: its glyphs plus the gap to the next)
-        }
-        const int w = std::min<int>(kStatsW, static_cast<int>(widest) - 2 + 2 * kStatsPad);
-        const int h = std::min<int>(kStatsH, tall + 2 * kStatsPad - 6);
+        const int hero_w = static_cast<int>(strlen(fps_num)) * 30 + 8 + 3 * 12 +
+                           (real_part[0] ? 8 + static_cast<int>(strlen(real_part)) * 6 : 0);
+        const int tab_w = static_cast<int>(strlen("NEON BIOHAZARD")) * 6 + 16;
+        const int w = std::min<int>(kStatsW, std::max({hero_w, chips_w, tab_w}) + 2 * kStatsPad);
+        const int h = std::min<int>(kStatsH, 7 + 8 + 35 + (nchips ? 6 + chip_h : 0) + 8);
         const auto put = [&](int x, int y, Rgba c) {
             if (x < 0 || y < 0 || x >= w || y >= h) return;
             px[y * static_cast<int>(kStatsW) + x] = bgra ? Rgba{c.b, c.g, c.r, c.a} : c;
         };
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++) put(x, y, kBack);
-        int y = kStatsPad;
-        for (int k = 0; k < n; k++) {
-            const int scale = lines[k].scale;
-            int x = kStatsPad;
-            for (const char* s = lines[k].text; *s; s++, x += 6 * scale) {
+        // Degradado morado → cian en diagonal (abajo a la izquierda → arriba a la derecha), como el mockup.
+        const auto grad = [&](int x, int y, int bw, int bh) {
+            const int t = std::clamp((x + (bh - 1 - y)) * 255 / std::max(1, bw + bh - 2), 0, 255);
+            return Rgba{static_cast<uint8_t>(kHudGradA.r + (kHudGradB.r - kHudGradA.r) * t / 255),
+                        static_cast<uint8_t>(kHudGradA.g + (kHudGradB.g - kHudGradA.g) * t / 255),
+                        static_cast<uint8_t>(kHudGradA.b + (kHudGradB.b - kHudGradA.b) * t / 255), 255};
+        };
+        // Rectángulo con las esquinas cortadas en ángulo (cut): lo de fuera no se dibuja.
+        const auto chamfer = [&](int x0, int y0, int rw, int rh, int cut, const Rgba& c) {
+            for (int y = y0; y < y0 + rh; y++)
+                for (int x = x0; x < x0 + rw; x++) {
+                    const int dx = std::min(x - x0, x0 + rw - 1 - x);
+                    const int dy = std::min(y - y0, y0 + rh - 1 - y);
+                    if (dx + dy >= cut) put(x, y, c);
+                }
+        };
+        const auto chamfer_grad = [&](int x0, int y0, int rw, int rh, int cut) {
+            for (int y = y0; y < y0 + rh; y++)
+                for (int x = x0; x < x0 + rw; x++) {
+                    const int dx = std::min(x - x0, x0 + rw - 1 - x);
+                    const int dy = std::min(y - y0, y0 + rh - 1 - y);
+                    if (dx + dy >= cut) put(x, y, grad(x - x0, y - y0, rw, rh));
+                }
+        };
+        // Rectángulo con las esquinas redondeadas (radio r): para las pastillas.
+        const auto rrect = [&](int x0, int y0, int rw, int rh, int r, const Rgba& c) {
+            for (int y = y0; y < y0 + rh; y++)
+                for (int x = x0; x < x0 + rw; x++) {
+                    const int cx = std::clamp(x - x0, r, rw - 1 - r);
+                    const int cy = std::clamp(y - y0, r, rh - 1 - r);
+                    const int ex = x - x0 - cx, ey = y - y0 - cy;
+                    if (ex * ex + ey * ey <= r * r) put(x, y, c);
+                }
+        };
+        const auto rrect_grad = [&](int x0, int y0, int rw, int rh, int r) {
+            for (int y = y0; y < y0 + rh; y++)
+                for (int x = x0; x < x0 + rw; x++) {
+                    const int cx = std::clamp(x - x0, r, rw - 1 - r);
+                    const int cy = std::clamp(y - y0, r, rh - 1 - r);
+                    const int ex = x - x0 - cx, ey = y - y0 - cy;
+                    if (ex * ex + ey * ey <= r * r) put(x, y, grad(x - x0, y - y0, rw, rh));
+                }
+        };
+        const auto text = [&](int x, int y, int scale, const char* s, Rgba c) {
+            for (; *s; s++, x += 6 * scale) {
                 const Glyph* g = nullptr;
                 for (const Glyph& f : kFont)
                     if (f.c == *s) g = &f;
-                if (!g) continue;  // (a space)
+                if (!g) continue;  // (un espacio)
                 for (int r = 0; r < 7; r++)
                     for (int b = 0; b < 5; b++)
                         if (g->rows[r] & (0x10 >> b))
-                            for (int yy = 0; yy < scale; yy++)
-                                for (int xx = 0; xx < scale; xx++) put(x + b * scale + xx, y + r * scale + yy, lines[k].color);
+                            for (int dy = 0; dy < scale; dy++)
+                                for (int dx = 0; dx < scale; dx++) put(x + b * scale + dx, y + r * scale + dy, c);
             }
-            y += 7 * scale + 6;
+        };
+        // -- dibujo --
+        chamfer_grad(0, 7, w, h - 7, 12);           // el borde del panel: degradado
+        chamfer(2, 9, w - 4, h - 11, 10, kHudBack);  // el fondo, 2 px dentro
+        // La pestaña, a caballo del borde superior, centrada.
+        const int tab_x = (w - tab_w) / 2;
+        chamfer_grad(tab_x, 0, tab_w, 14, 4);
+        chamfer(tab_x + 1, 1, tab_w - 2, 12, 3, kHudBack);
+        text(tab_x + 8, 3, 1, "NEON BIOHAZARD", kHudTabText);
+        // El FPS grande, con "FPS" al lado, abajo alineado.
+        int x = kStatsPad;
+        const int hero_y = 7 + 8;
+        text(x, hero_y, 5, fps_num, fps_color);
+        x += static_cast<int>(strlen(fps_num)) * 30 + 8;
+        text(x, hero_y + 35 - 14, 2, "FPS", kHudFpsLabel);
+        x += 3 * 12 + 8;
+        if (real_part[0]) text(x, hero_y + 35 - 7, 1, real_part, kHudDim);
+        // Las pastillas, en una fila.
+        if (nchips) {
+            int cx = kStatsPad;
+            const int cy = hero_y + 35 + 6;
+            for (int k = 0; k < nchips; k++) {
+                const Chip& chip = chips[k];
+                const int cw = std::max(static_cast<int>(strlen(chip.label)) * 6,
+                                        static_cast<int>(strlen(chip.value)) * 12) +
+                               2 * 4;
+                // El borde: 1 px, degradado si va bien, ámbar/rojo si avisa.
+                if (chip.alert) {
+                    const Rgba edge = chip.alert == 2 ? kHudBad : kHudWarn;
+                    rrect(cx, cy, cw, chip_h, 6, edge);
+                } else {
+                    rrect_grad(cx, cy, cw, chip_h, 6);
+                }
+                rrect(cx + 1, cy + 1, cw - 2, chip_h - 2, 5, kHudChip);
+                const Rgba vcolor = chip.alert == 2 ? kHudBad : chip.alert == 1 ? kHudWarn : kHudText;
+                const int lw = static_cast<int>(strlen(chip.label)) * 6;
+                const int vw = static_cast<int>(strlen(chip.value)) * 12;
+                text(cx + (cw - lw) / 2, cy + 3, 1, chip.label, kHudFpsLabel);
+                text(cx + (cw - vw) / 2, cy + 3 + 7 + 2, 2, chip.value, vcolor);
+                cx += cw + 4;
+            }
         }
         *bw = static_cast<uint32_t>(w);
         *bh = static_cast<uint32_t>(h);
@@ -700,9 +850,27 @@ private:
             if (x < 0 || y < 0 || x >= static_cast<int>(kW) || y >= static_cast<int>(kH)) return;
             px[y * kW + x] = bgra ? Rgba{c.b, c.g, c.r, c.a} : c;
         };
-        const auto rect = [&](int x0, int y0, int w, int h, Rgba c) {
-            for (int y = y0; y < y0 + h; y++)
-                for (int x = x0; x < x0 + w; x++) put(x, y, c);
+        const auto grad = [&](int x, int y, int bw, int bh) {
+            const int t = std::clamp((x + (bh - 1 - y)) * 255 / std::max(1, bw + bh - 2), 0, 255);
+            return Rgba{static_cast<uint8_t>(kHudGradA.r + (kHudGradB.r - kHudGradA.r) * t / 255),
+                        static_cast<uint8_t>(kHudGradA.g + (kHudGradB.g - kHudGradA.g) * t / 255),
+                        static_cast<uint8_t>(kHudGradA.b + (kHudGradB.b - kHudGradA.b) * t / 255), 255};
+        };
+        const auto chamfer = [&](int x0, int y0, int rw, int rh, int cut, const Rgba& c) {
+            for (int y = y0; y < y0 + rh; y++)
+                for (int x = x0; x < x0 + rw; x++) {
+                    const int dx = std::min(x - x0, x0 + rw - 1 - x);
+                    const int dy = std::min(y - y0, y0 + rh - 1 - y);
+                    if (dx + dy >= cut) put(x, y, c);
+                }
+        };
+        const auto chamfer_grad = [&](int x0, int y0, int rw, int rh, int cut) {
+            for (int y = y0; y < y0 + rh; y++)
+                for (int x = x0; x < x0 + rw; x++) {
+                    const int dx = std::min(x - x0, x0 + rw - 1 - x);
+                    const int dy = std::min(y - y0, y0 + rh - 1 - y);
+                    if (dx + dy >= cut) put(x, y, grad(x - x0, y - y0, rw, rh));
+                }
         };
         const auto text = [&](int x, int y, int scale, const char* s, Rgba c) {
             for (; *s; s++, x += 6 * scale) {
@@ -712,23 +880,27 @@ private:
                 if (!g) continue;
                 for (int r = 0; r < 7; r++)
                     for (int b = 0; b < 5; b++)
-                        if (g->rows[r] & (0x10 >> b)) rect(x + b * scale, y + r * scale, scale, scale, c);
+                        if (g->rows[r] & (0x10 >> b))
+                            for (int dy = 0; dy < scale; dy++)
+                                for (int dx = 0; dx < scale; dx++) put(x + b * scale + dx, y + r * scale + dy, c);
             }
         };
-        rect(0, 0, kW, kH, kBack);
+        // El mismo marco que la caja: esquinas cortadas y borde con degradado.
+        chamfer_grad(0, 0, kW, kH, 8);
+        chamfer(2, 2, kW - 4, kH - 4, 6, kHudBack);
 
         // El número cambia cuatro veces por segundo, para que se pueda leer.
         if (last_real_ - text_at_ > 250000000 || !text_at_) {
             text_at_ = last_real_;
             shown_ = static_cast<int>(reals_.size() + generated_.size());
         }
-        // Verde a su ritmo (30, o 60 con LSFG), amarillo si se queda corto, rojo si va mal.
+        // A su ritmo (30, o 60 con LSFG) en blanco hielo; amarillo si se queda corto, rojo si va mal.
         const int target = generated_.empty() ? 30 : 60;
-        const Rgba color = shown_ >= target - 1 ? kGood : shown_ >= target * 5 / 6 ? kWarn : kBad;
+        const Rgba color = shown_ >= target - 1 ? kHudFps : shown_ >= target * 5 / 6 ? kHudWarn : kHudBad;
         char line[8];
         snprintf(line, sizeof line, "%d", std::min(shown_, 99));
-        const int width = static_cast<int>(strlen(line)) * 6 * 3 - 3;
-        text((static_cast<int>(kW) - width) / 2, 3, 3, line, color);
+        const int width = static_cast<int>(strlen(line)) * 6 * 5 - 5;
+        text((static_cast<int>(kW) - width) / 2, (static_cast<int>(kH) - 7 * 5) / 2, 5, line, color);
     }
 
     std::shared_ptr<Buffer> panel_;
@@ -751,6 +923,7 @@ private:
     bool choose_folder_ = false;                   // la fila "Cambiar carpeta" (el fichero <datos>/elegir_carpeta)
     bool tv_ = false;                              // the "TV mode" row (tv_mode in mhr.ini)
     bool fg_ = nnsdk::ini::on("lsfg");             // the "Frame gen" row (lsfg in mhr.ini)
+    bool compact_ = nnsdk::ini::on("hud_compact");  // the "HUD mode" row: compact, or full
     uint32_t panel_w_ = 0, panel_h_ = 0;           // el tamaño con el que se crearon sus buffers
     float panel_from_ = 0.0f;                     // lo que asomaba cuando se abrió o se cerró por última vez
     int64_t panel_at_ = 0, touched_at_ = 0;       // cuándo fue eso, y la última vez que se tocó
