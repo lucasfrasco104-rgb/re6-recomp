@@ -59,8 +59,17 @@ JAVA_DIR="$STAGE/java"
 mkdir -p "$JAVA_DIR" "$STAGE/assets"
 cp -R "$ROOT/android/java/." "$JAVA_DIR/"
 python3 "$ROOT/tools/portuguese.py" "$JAVA_DIR" "$STAGE/assets" "$ROOT/tools/pt_br.json" || echo "portuguese.py failed: building without Portuguese" >&2
+# R.java: SettingsMenu references R.drawable for the rail icons, but the aapt2 link
+# below runs after javac and never passed --java, so no R class ever existed.
+# Generate it here from the original manifest (no --rename-manifest-package, so R
+# lands in the Java package); the numeric IDs match the final APK because the
+# resource set is identical.
+"$BT/aapt2" compile --dir "$ROOT/android/res" -o "$STAGE/res.zip"
+mkdir -p "$STAGE/gen"
+"$BT/aapt2" link --manifest "$ROOT/android/AndroidManifest.xml" -I "$JAR" -R "$STAGE/res.zip" --auto-add-overlay $DEBUG_FLAG --java "$STAGE/gen" -o "$STAGE/base.apk"
 # (arrays, not $(find ...): the checkout's path may have spaces)
 JAVA_SRC=(); while IFS= read -r -d '' f; do JAVA_SRC+=("$f"); done < <(find "$JAVA_DIR" -name '*.java' -print0)
+while IFS= read -r -d '' f; do JAVA_SRC+=("$f"); done < <(find "$STAGE/gen" -name '*.java' -print0)
 javac -Xlint:-options --release 11 -encoding UTF-8 -classpath "$JAR:$STAGE/mod-archive.jar" -d "$STAGE/classes" "${JAVA_SRC[@]}"
 CLASSES=(); while IFS= read -r -d '' f; do CLASSES+=("$f"); done < <(find "$STAGE/classes" -name '*.class' -print0)
 "$BT/d8" --release --min-api 30 --lib "$JAR" --output "$STAGE" "$STAGE/mod-archive.jar" "${CLASSES[@]}"
