@@ -3909,7 +3909,15 @@ void Executor::read_flags() {
     image_base_120_ = !NVN_FLAG("image_base_128");
     cache_sets_ = !NVN_FLAG("no_set_cache");
     dup_count_ = NVN_FLAG("dup_count");
-    skip_repeats_ = NVN_FLAG("skip_repeats");
+    // Repeated draws (O1, 2026-12-05): RE6 draws part of its second geometry pass twice with
+    // nothing changed (782 of 4292 draws, 350,000 indices, in a Mercenaries scene on a Y700) —
+    // skipping the second one is free work, but the upstream never extended it past 0.50x because
+    // of blinking objects, so it only turns itself on while the governor is stepped down (0.75x
+    // and 0.50x, where the game is already struggling) and never at full quality. The
+    // <datos>/skip_repeats flag still forces it on at any level; turning Dynamic resolution off
+    // in the menu (dynres_re6 off, level 0) turns the automatic part off again. Watch for
+    // blinking objects in a fixed scene before leaving it on.
+    skip_repeats_ = NVN_FLAG("skip_repeats") || dynres_level() == 75 || dynres_level() == 50;
     if ((dup_count_ || skip_repeats_) && !repeats_on_) {
         hash_texture_binds();
         repeat_seen_.clear();
@@ -5364,7 +5372,27 @@ VkSampler Executor::sampler(Sampler* s) {
     // lectura de un mapa de sombras da "iluminado" se haya dibujado o no (los draws de las cascadas se saltan en draw()).
     // En su propio VkSampler, para poder volver al momento.
     const bool lit = d.compare_mode != 0 && sampler_no_shadows_;
-    VkSampler& out = lit ? s->vk_lit : legacy_af || game_af ? s->vk_af : s->vk;
+    // Mip bias (O2, 2026-12-05): a 360p el juego sigue muestreando los mips de resolución completa
+    // — banda de memoria desperdiciada en el Mali, donde la banda es el cuello de botella. +1 cuando
+    // el juego arranca a 360p (Torradeira: <datos>/resolution_360, que el menú escribe en mhr.ini),
+    // +2 cuando el gobernador está en 0.50x. Cada sesgo en su propio VkSampler (vk_low / vk_low2),
+    // como vk_lit para las sombras apagadas, para que el nivel pueda subir y bajar sin reconstruir
+    // nada: el sampler creado a un nivel se queda para cuando se vuelve a ese nivel. En los de
+    // comparación (sombras, un solo mip) el sesgo no hace nada, así que vk_lit no cambia.
+    // <datos>/no_mip_bias lo apaga (en vivo). La imagen queda un poco más borrosa — a 360p ya lo es —
+    // y puede cintilar en texturas lejanas; si molesta, ese interruptor lo quita.
+    const float mip_bias = NVN_FLAG("no_mip_bias") ? 0.0f
+            : dynres_level() == 50 ? 2.0f
+            : NVN_FLAG("resolution_360") ? 1.0f : 0.0f;
+    {
+        static std::atomic<float> logged_bias{-1.0f};
+        if (mip_bias != logged_bias.load(std::memory_order_relaxed)
+                && logged_bias.exchange(mip_bias, std::memory_order_relaxed) != mip_bias)
+            NVN_LOG("mip bias: %+.0f (DR %.2fx, 360p %s): texturas un nivel abajo para poupar banda\n",
+                    mip_bias, dynres_level() / 100.0, NVN_FLAG("resolution_360") ? "sí" : "no");
+    }
+    VkSampler& out = lit ? s->vk_lit : mip_bias == 2.0f ? s->vk_low2 : mip_bias == 1.0f ? s->vk_low
+            : legacy_af || game_af ? s->vk_af : s->vk;
     if (out) return out;
     auto wrap = [](int w) {
         switch (w) {
@@ -5383,7 +5411,7 @@ VkSampler Executor::sampler(Sampler* s) {
     si.addressModeU = wrap(d.wrap[0]);
     si.addressModeV = wrap(d.wrap[1]);
     si.addressModeW = wrap(d.wrap[2]);
-    si.mipLodBias = d.lod_bias;
+    si.mipLodBias = d.lod_bias + mip_bias;  // (O2: +1 a 360p, +2 en DR 0.50x; 0 en los demás)
     // Anisotrópico: el que pide el juego (antes se ignoraba y el suelo y las paredes se emborronaban en ángulo), y como
     // mínimo 4x en las texturas con mipmaps y filtro lineal. no_af al crear el sampler: como antes.
     {

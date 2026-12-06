@@ -230,6 +230,12 @@ struct Sampler {
     // Con las sombras apagadas (<datos>/no_shadows, en vivo; Executor::sampler): el de comparación que siempre pasa. Se
     // retira con vk.
     VkSampler vk_lit = VK_NULL_HANDLE;
+    // Mip bias (O2, 2026-12-05): a 360p el juego sigue muestreando los mips de resolución completa,
+    // banda desperdiciada en el Mali. +1 cuando el juego arranca a 360p (Torradeira), +2 cuando el
+    // gobernador está en 0.50x. Cada sesgo en su propio VkSampler, como vk_lit, para que el nivel
+    // pueda subir y bajar sin reconstruir nada. Se retiran con vk.
+    VkSampler vk_low = VK_NULL_HANDLE;   // +1 (360p)
+    VkSampler vk_low2 = VK_NULL_HANDLE;  // +2 (DR 0.50x)
 };
 
 struct TexturePoolEntry {

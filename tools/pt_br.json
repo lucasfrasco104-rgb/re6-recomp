@@ -1,5 +1,5 @@
 {
-  "sha1": "604a404988d4a41508d608ff666aebfca690043e",
+  "sha1": "b159f8fec2fc3581cf80d2438e905d0e740a69e0",
   "menu": {
     "0": "As alterações são salvas na hora · algumas exigem reiniciar (avisam quando for o caso) · mantenha o dedo pressionado num ponto vazio para ocultar ou mostrar os controles de toque",
     "1": "Controles",
@@ -56,7 +56,7 @@
     "52": "Renderização nativa • Sem limite de FPS • Maior consumo de bateria",
     "53": "Equilíbrio ideal • 30 FPS estável • Otimizado para GPU Mali",
     "54": "Baixa qualidade • 360p • Desempenho máximo • Baixo consumo",
-    "55": "Três conjuntos de configurações para este celular. Equilibrado Mali é o ideal para um Mali-G57: 30 FPS, resolução dinâmica, unswizzle de texturas na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento de pipelines de volta. Torradeira é o mesmo preset de baixo desempenho, agora também com resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento ligado (eles ficam ligados por padrão; o interruptor de resolução dinâmica abaixo desliga o governador). Original são as configurações que rodavam melhor antes, também com esse conjunto ligado — o que diferencia o Equilibrado Mali é o preset de baixo desempenho em 360p e a trava de 30 FPS.",
+    "55": "Três conjuntos de configurações para este celular. Os três usam o mesmo pacote de otimização — resolução dinâmica, unswizzle de texturas na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro, pré-aquecimento de pipelines e sem cópias de leitura — então nenhum modo fica para trás. Só mudam a resolução, o limite de quadros e os cortes visuais da Torradeira: o Equilibrado Mali é 540p a 30 FPS, a Torradeira é 360p a 30 FPS sem sombras, com texturas rápidas e brilho aumentado, e o Original é a resolução e a taxa de quadros que você tinha.",
     "56": "Resolução dinâmica",
     "57": "Durante o jogo, quando o FPS fica abaixo de 25 por 5 segundos a carga cai para 0,75x, e para 0,50x abaixo de 20; só volta a subir acima de 28 por 10 segundos. O calor reduz da mesma forma. Em 0,75x o jogo fica travado em 30 FPS; em 0,50x as sombras desligam até recuperar. Em 0,50x o brilho do filtro de imagem fica limitado a +20 e um pouco de contraste volta, para a imagem não ficar branca e lavada. O overlay mostra o nível (DR 0,75x / DR 0,50x). O RE6 não tem resolução dinâmica própria — o tamanho de renderização é fixo no início — então isso reduz a carga de renderização. Vale na hora.",
     "58": "Brilho",

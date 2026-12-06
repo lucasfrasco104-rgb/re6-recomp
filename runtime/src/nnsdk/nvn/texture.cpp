@@ -197,7 +197,7 @@ SamplerDesc sampler_desc(const void* sampler) {
 }
 
 void release_sampler(nvn::Sampler& s) {
-    for (auto* vk : {&s.vk, &s.vk_af, &s.vk_lit})
+    for (auto* vk : {&s.vk, &s.vk_af, &s.vk_lit, &s.vk_low, &s.vk_low2})
         if (*vk) nvn::retire_sampler(std::exchange(*vk, VK_NULL_HANDLE));
 }
 
