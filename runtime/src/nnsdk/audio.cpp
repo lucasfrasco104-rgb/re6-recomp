@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -104,6 +105,36 @@ bool silencio(const void* datos, size_t bytes) {
     for (size_t i = 0; i < bytes; i++)
         if (p[i]) return false;
     return true;
+}
+
+// Volumen del juego (mhr.ini game_volume: 0-100, por defecto 80 — el deslizador "Volume do jogo" del menú de
+// ajustes; en 80 la clave no está en el fichero, así que "ausente" es 80 y no 0). Se lee como mucho una vez por
+// segundo, como vibration_level() en hid_vibration.cpp: mover el deslizador se nota en ~1 s, sin reiniciar.
+// Punto fijo Q10: 1024 = volumen completo, 0 = silencio. Es el ÚNICO sitio donde se aplica la ganancia: todo el
+// audio del proceso (Wwise por su AudioOut y el mezclador del juego por el suyo, audio_renderer.cpp) pasa por la
+// misma cola y sale por este callback, así que aquí no hay doble escalado ni camino que lo esquive. En 1024 no se
+// toca ni una muestra (paso bit a bit); en 0-1023 se escala lo leído de la cola, nunca el silencio de relleno.
+int volume_gain_q10() {
+    static int gain = 819;  // 80 % hasta la primera lectura
+    static int64_t next = 0;
+    const int64_t now = ahora_ns();
+    if (now < next) return gain;
+    next = now + 1'000'000'000LL;
+    const nnsdk::ini::Values values = nnsdk::ini::read();
+    int v = 80;
+    if (const auto it = values.find("game_volume"); it != values.end()) {
+        char* end = nullptr;
+        const long n = strtol(it->second.c_str(), &end, 10);
+        if (end != it->second.c_str() && *end == '\0') v = static_cast<int>(n);
+    }
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    const int g = v * 1024 / 100;
+    if (g != gain) {
+        gain = g;
+        printf("[audio] game_volume %d (ganancia %.2f)\n", v, g / 1024.0);
+    }
+    return gain;
 }
 
 class HostAudioOut {
@@ -320,6 +351,9 @@ private:
 
 aaudio_data_callback_result_t SharedStream::callback(AAudioStream*, void* user, void* audio, int32_t frames) {
     auto* self = static_cast<SharedStream*>(user);
+    // La ganancia se refresca fuera del lock (lee el ini como mucho una vez por segundo): el callback no espera
+    // a la SD con la cola bloqueada.
+    const int gain = volume_gain_q10();
     std::lock_guard lock(self->m_);
     if (self->paused_ || !nnsdk::activity_state().foreground()) {
         memset(audio, 0, size_t(frames) * kStreamChannels * sizeof(int16_t));
@@ -330,6 +364,16 @@ aaudio_data_callback_result_t SharedStream::callback(AAudioStream*, void* user, 
     if (before && t - before > self->max_gap_ns_.load(std::memory_order_relaxed))
         self->max_gap_ns_.store(t - before, std::memory_order_relaxed);
     const size_t n = self->cola_.leer(static_cast<int16_t*>(audio), size_t(frames));
+    if (gain != 1024 && n) {  // volumen del juego: solo lo leído de la cola (el resto ya es silencio)
+        int16_t* s = static_cast<int16_t*>(audio);
+        const size_t total = n * kStreamChannels;
+        for (size_t i = 0; i < total; i++) {
+            int32_t v = (static_cast<int32_t>(s[i]) * gain) >> 10;
+            if (v > 32767) v = 32767;
+            if (v < -32768) v = -32768;
+            s[i] = static_cast<int16_t>(v);
+        }
+    }
     self->liberar_locked();
     self->frames_ += frames;
     self->frames_datos_ += n;
