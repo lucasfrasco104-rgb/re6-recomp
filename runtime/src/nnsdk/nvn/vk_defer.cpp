@@ -5,10 +5,13 @@
 #include <pthread.h>
 #include <sched.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -220,6 +223,14 @@ bool deferred(VkCommandBuffer cmd) { return cmd && cmd == Q.cmd.load(std::memory
 // ---- the replay thread ----
 void replay_loop() {
     pthread_setname_np(pthread_self(), "NvnRecord");
+    // (2026-12-06, congelamento da #83) NvnSubmit espera por este hilo em finish(): nos núcleos lentos ele
+    // passava fome atrás dos workers de deswizzle (nice -10, os mesmos núcleos) e dos hilos do jogo
+    // (log #83: finish com 107-163 ms, crescendo com os draws), então corre com o nice do NvnSubmit.
+    // Não muda de núcleo (o pin do item 4 fica); se o kernel não deixar, só fica no 0 e regista-se.
+    if (setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), -10) == 0)
+        NVN_LOG("prioridad de NvnRecord: nice -10\n");
+    else
+        NVN_LOG("prioridad de NvnRecord: no se pudo poner nice -10 (%s)\n", strerror(errno));
     // On the fastest cores, beside NvnSubmit, when there are two or more of them (the two prime cores of a Snapdragon 8
     // Elite). With one fastest core (1 prime + 4 performance + 3 small: a Snapdragon 8 Gen 2), not on it: Android puts
     // NvnSubmit, the busier of the two, there, and with this thread tied to the same core they took turns on it (RE6's
@@ -590,9 +601,24 @@ void finish() {
     if (!Q.spin.load(std::memory_order_relaxed)) {
         // The last calls here: the replay thread is at most a nap behind, and waking it would take longer than making
         // them. If it is in the middle of a batch, that first (it stops at what was written when it began).
+        // (2026-12-06, congelamento da #83) Sem prazo, como antes: se o NvnRecord parar no meio de um dreno,
+        // o NvnSubmit fica aqui para sempre e o jogo congela sem deixar rastro no log (o log #83 termina
+        // assim, com o finish a 107 ms). Esperar em fatias de 5 s não muda a semântica: a espera continua
+        // até o replay largar `reading`. Cada fatia vencida deixa uma linha no log com o quanto falta
+        // drenar, para o próximo congelamento ser diagnosticável.
+        auto f0 = std::chrono::steady_clock::now();
+        int slices = 0;
         for (int tries = 0; Q.reading.test_and_set(std::memory_order_acquire); tries++) {
             if (tries < 4000) relax();
             else sched_yield();
+            if ((tries & 0x3FFF) == 0 && std::chrono::steady_clock::now() - f0 >= std::chrono::seconds(5)) {
+                NVN_LOG("vk_defer::finish: NvnRecord sem largar a reprodução há %d s "
+                        "(escritas %llu, drenadas %llu, avisadas %llu)\n",
+                        ++slices * 5, static_cast<unsigned long long>(Q.written.load(std::memory_order_relaxed)),
+                        static_cast<unsigned long long>(Q.done.load(std::memory_order_relaxed)),
+                        static_cast<unsigned long long>(Q.notified));
+                f0 = std::chrono::steady_clock::now();
+            }
         }
         drain();
         Q.reading.clear(std::memory_order_release);
@@ -605,7 +631,15 @@ void finish() {
     if (Q.done.load(std::memory_order_acquire) != target) {
         std::unique_lock g(Q.m);
         Q.waiting.store(true, std::memory_order_release);
-        Q.idle.wait(g, [&] { return Q.done.load(std::memory_order_acquire) == target; });
+        // (2026-12-06, congelamento da #83) Sem prazo, como antes: o replay pode demorar, mas cada 5 s
+        // sem progresso deixa uma linha no log, para um congelamento aqui não ser silencioso.
+        int slices = 0;
+        while (!Q.idle.wait_for(g, std::chrono::seconds(5),
+                                 [&] { return Q.done.load(std::memory_order_acquire) == target; })) {
+            NVN_LOG("vk_defer::finish: esperando o NvnRecord há %d s (drenadas %llu de %llu)\n",
+                    ++slices * 5, static_cast<unsigned long long>(Q.done.load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(target));
+        }
         Q.waiting.store(false, std::memory_order_relaxed);
     }
     Q.notified = target;

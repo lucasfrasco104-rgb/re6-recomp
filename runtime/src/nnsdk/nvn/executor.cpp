@@ -3142,7 +3142,15 @@ void Executor::finish(bool wait) {
         std::unique_lock lock(fence_mutex_);
         {  // (O3) esperar a que nadie use el fence antes de reiniciarlo
             LoadTimer timer(*this, kLdFence);
-            fence_cv_.wait(lock, [&] { return f.waiters == 0; });
+            // (2026-12-06, congelamento da #83) Sem prazo, como antes: um waiter preso num fence que nunca
+            // sinaliza (GPU travada) seguraria o NvnSubmit aqui para sempre, com g_mutex preso e sem nenhuma
+            // linha no log. Esperar em fatias de 5 s não muda a semântica; cada fatia vencida deixa uma linha
+            // com quantos waiters faltam, para o próximo congelamento ser diagnosticável.
+            int slices = 0;
+            while (!fence_cv_.wait_for(lock, std::chrono::seconds(5), [&] { return f.waiters == 0; })) {
+                NVN_LOG("esperando os waiters do fence do envio %llu há %d s (%d waiters)\n",
+                        static_cast<unsigned long long>(f.submit), ++slices * 5, f.waiters);
+            }
         }
         vkResetFences(c->device, 1, &f.fence);
     }
@@ -5301,6 +5309,12 @@ void Executor::upload(Texture& t) {
             // shader. BC6H/BC7 keep the CPU (bc_on_gpu says no), ASTC textures too (bc_gpu needs !t.astc), and
             // a deswizzle-cache hit still wins over a dispatch (a memcpy of the blocks). Off with the menu's GPU
             // unswizzle, or with <datos>/no_gpu_bc (which also turns the decode off).
+            // (2026-12-06, congelamento da #83) O default fica LIGADO: a investigação do log #83 não achou
+            // nada contra o decode BC na GPU — a barreira compute→compute está aqui em baixo, os dispatches
+            // são limitados pelo tamanho da textura, os shaders têm limites fixos e robustBufferAccess está
+            // ligado; o balde "descompresión BC" ficou em ~1 ms o jogo todo e nenhuma textura corrompeu.
+            // O congelamento foi o NvnSubmit parado numa espera sem prazo (ver wait_slot e vk_defer::finish),
+            // não o trabalho da GPU. Desligar devolveria os 53-94 ms de deswizzle de CPU da #82.
             const bool gpu_rows = !L.linear && !count_zeros && !upload_v1 && (lv.width_blocks * bpb) % 16 == 0 &&
                                   lv.size <= kStagingChunk && linear_size >= 16 &&
                                   (!t.bcn || (bc_gpu && !cached_hit)) && unswizzle_on_gpu();
