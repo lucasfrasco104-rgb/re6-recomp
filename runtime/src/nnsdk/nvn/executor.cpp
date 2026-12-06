@@ -1188,7 +1188,8 @@ private:
     // GPU texture unswizzle (Settings → Performance, <data>/gpu_unswizzle; Eden has the same idea): the level goes to
     // staging as it is in the game's memory, one straight copy, and shaders/deswizzle.comp puts it in rows on the GPU,
     // instead of the CPU picking it apart 16 bytes at a time. For levels whose rows are whole 16-byte sectors and that
-    // are uploaded as they are (not decoded or re-encoded on the CPU, not checked for missing ASTC blocks).
+    // are uploaded as they are (not decoded or re-encoded on the CPU, not checked for missing ASTC blocks) — and for
+    // the blocks of a BC texture the GPU decodes (upload: gpu_rows), whose shader output is what bc_gpu_decode reads.
     bool unswizzle_on_gpu();
     bool gpu_unswizzle(const LevelLayout& lv, uint32_t bpb, const uint8_t* src, const Staging::Alloc& out);
     VkDescriptorSetLayout unswizzle_set_layout_ = VK_NULL_HANDLE;
@@ -2776,15 +2777,15 @@ private:
     // begin()/finish() de run(), kLdDefer el vaciado de vk_defer y kLdFence la espera al fence dentro de finish():
     // el "resto sin medir" de 55-70 ms por envío ya no es un agujero negro.
     enum LoadKind {
-        kLdUpload, kLdDeswizzle, kLdImage, kLdView, kLdMirrorNew, kLdMirrorCheck, kLdMirrorCopy, kLdShader, kLdPipeline,
-        kLdWarm, kLdBindless, kLdOverlay, kLdFramebuffer, kLdSampler, kLdReap, kLdGpuWait, kLdSubmit, kLdDraw, kLdDefer,
-        kLdFence, kLdBeginFinish, kLdKinds
+        kLdUpload, kLdDeswizzle, kLdBcDecode, kLdImage, kLdView, kLdMirrorNew, kLdMirrorCheck, kLdMirrorCopy, kLdShader,
+        kLdPipeline, kLdWarm, kLdBindless, kLdOverlay, kLdFramebuffer, kLdSampler, kLdReap, kLdGpuWait, kLdSubmit, kLdDraw,
+        kLdDefer, kLdFence, kLdBeginFinish, kLdKinds
     };
     static constexpr const char* kLoadNames[kLdKinds] = {
-        "subidas de texturas (sin el deswizzle)", "deswizzle", "imágenes nuevas", "vistas nuevas", "espejos nuevos",
-        "revisión de espejos", "copia a espejos", "shaders traducidos", "pipelines del driver", "precalentado (tomar)",
-        "bindless", "overlays", "framebuffers", "samplers", "liberar lo retirado", "espera a la GPU", "vkQueueSubmit",
-        "loop de comandos", "vk_defer::finish", "espera al fence", "begin/finish"};
+        "subidas de texturas (sin el deswizzle)", "deswizzle", "descompresión BC", "imágenes nuevas", "vistas nuevas",
+        "espejos nuevos", "revisión de espejos", "copia a espejos", "shaders traducidos", "pipelines del driver",
+        "precalentado (tomar)", "bindless", "overlays", "framebuffers", "samplers", "liberar lo retirado",
+        "espera a la GPU", "vkQueueSubmit", "loop de comandos", "vk_defer::finish", "espera al fence", "begin/finish"};
     static constexpr double kSlowRunMs = 50;
     struct LoadProf {
         uint64_t ns[kLdKinds] = {}, n[kLdKinds] = {}, bytes[kLdKinds] = {};
@@ -4855,7 +4856,7 @@ bool Executor::astc_gpu_encode(const LevelLayout& lv, bcn::Kind kind, const uint
     const VkDescriptorSet set = texels.data ? descriptor_set(astc_set_layout_) : VK_NULL_HANDLE;
     if (!set) return false;
     {
-        LoadTimer timer(*this, kLdDeswizzle, bytes);
+        LoadTimer timer(*this, kLdBcDecode, bytes);
         bcn::decode(kind, blocks, lv.width_blocks, lv.height_blocks, texels.data, size_t{w} * 4, w, h);
     }
     const VkDescriptorBufferInfo in{texels.buffer, texels.offset, bytes}, to{out.buffer, out.offset, count * 16};
@@ -5018,7 +5019,7 @@ bool Executor::bc_gpu_decode(const Texture& t, const LevelLayout& lv, VkBuffer b
     const uint32_t tb = bcn::texel_bytes(kind), row_texels = (lv.width + 4 / tb - 1) / (4 / tb) * (4 / tb);
     const size_t pitch = size_t{row_texels} * tb, block_row = size_t{lv.width_blocks} * bcn::block_bytes(kind);
     const uint32_t per_chunk = static_cast<uint32_t>(std::max<size_t>(1, kStagingChunk / std::max<size_t>(pitch * 4, 1)));
-    LoadTimer timer(*this, kLdDeswizzle, size_t{lv.width} * lv.height * 4);
+    LoadTimer timer(*this, kLdBcDecode, size_t{lv.width} * lv.height * 4);
     note_gpu_work();
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, bc_pipeline_);
     bool any = false;
@@ -5079,7 +5080,7 @@ bool Executor::decode_level(Texture& t, const LevelLayout& lv, const uint8_t* bl
     const uint32_t bb = bcn::block_bytes(kind), tb = bcn::texel_bytes(kind);
     const size_t pitch = size_t{lv.width} * tb, block_row = size_t{lv.width_blocks} * bb;
     const uint32_t per_chunk = static_cast<uint32_t>(std::max<size_t>(1, kStagingChunk / std::max<size_t>(pitch * 4, 1)));
-    LoadTimer timer(*this, kLdDeswizzle, size_t{lv.width} * lv.height * tb);
+    LoadTimer timer(*this, kLdBcDecode, size_t{lv.width} * lv.height * tb);
     for (uint32_t z = 0; z < std::max(lv.depth, 1u); z++) {
         const uint8_t* slice = blocks + size_t{z} * lv.height_blocks * block_row;
         for (uint32_t by = 0; by < lv.height_blocks; by += per_chunk) {
@@ -5264,9 +5265,18 @@ void Executor::upload(Texture& t) {
             static thread_local std::vector<uint8_t> bc_scratch;
             const bool bc_gpu = linear_size <= kStagingChunk && t.bcn && !t.astc && bc_on_gpu(t);
             const bool count_zeros = native_astc;
-            // Unswizzled by the GPU: only what's copied to the image as it is
-            const bool gpu_rows = !L.linear && !t.bcn && !count_zeros && !upload_v1 && (lv.width_blocks * bpb) % 16 == 0 &&
-                                  lv.size <= kStagingChunk && linear_size >= 16 && unswizzle_on_gpu();
+            // Unswizzled by the GPU: only what's copied to the image as it is — and, for a BC texture the GPU is
+            // about to decode (bc_gpu), its blocks too. Until now every BC level paid the CPU unswizzle first:
+            // with the GPU decode already on, the worst #82 submits still spent 53-94 ms in deswizzle, and those
+            // are almost all BC blocks (the non-BC levels already go through here). The decode shader reads the
+            // blocks from the same staging range the CPU deswizzled into, so nothing else changes; the barrier
+            // before decode_level (below) is what makes the unswizzle shader's writes visible to the decode
+            // shader. BC6H/BC7 keep the CPU (bc_on_gpu says no), ASTC textures too (bc_gpu needs !t.astc), and
+            // a deswizzle-cache hit still wins over a dispatch (a memcpy of the blocks). Off with the menu's GPU
+            // unswizzle, or with <datos>/no_gpu_bc (which also turns the decode off).
+            const bool gpu_rows = !L.linear && !count_zeros && !upload_v1 && (lv.width_blocks * bpb) % 16 == 0 &&
+                                  lv.size <= kStagingChunk && linear_size >= 16 &&
+                                  (!t.bcn || (bc_gpu && !cached_hit)) && unswizzle_on_gpu();
             // Deswizzle em lote por frame (2026-12-05, Mali-G57: um frame ao entrar numa área deswizzlou
             // 147 MB em 51 ms): com <datos>/upload_budget, o deswizzle de CPU para a 32 MB por frame. Os níveis
             // que passam disso ficam para o próximo frame — a residência já mostra um mip menor entretanto —
@@ -5362,6 +5372,16 @@ void Executor::upload(Texture& t) {
                 else issues[index] &= ~MipResidency::InvalidAstc;
             }
             if (t.bcn) {
+                if (gpu_done) {
+                    // The blocks the unswizzle shader wrote into staging, before the decode shader reads them
+                    // (both dispatches are in this submit; without the barrier the decode could read the
+                    // previous contents of the staging range).
+                    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                    vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                         0, 1, &mb, 0, nullptr, 0, nullptr);
+                }
                 if (!decode_level(t, lv, a.data, level, layer, regions, bc_gpu ? a.buffer : VK_NULL_HANDLE, a.offset)) return;
                 if (t.astc) {
                     if (index < t.astc_pending.size() && t.astc_pending[index]) issues[index] |= MipResidency::Encoding;
