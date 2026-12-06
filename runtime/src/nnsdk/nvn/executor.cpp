@@ -414,29 +414,38 @@ constexpr VkDeviceSize kParallelDeswizzleMin = 256 << 10;
 constexpr size_t kDeswizzleBudgetPerFrame = 32 << 20;
 class RowPool {
 public:
-    void run(size_t rows, size_t chunk, const std::function<void(size_t, size_t)>& fn) {
+    // El trabajo es el lambda del llamador, sin std::function: un [&] con varias capturas no cabe en el SSO
+    // (16 bytes) y cada tanda de deswizzle hacía un malloc en el hilo del envío. La plantilla guarda un puntero
+    // al lambda y un trampolín; el lambda vive en la pila del llamador mientras run() espera (igual que antes
+    // con el std::function por referencia), así que los workers nunca lo ven muerto.
+    template <class F>
+    void run(size_t rows, size_t chunk, F&& fn) {
         start();
         {
             std::lock_guard lock(m_);
             job_ = &fn;
+            job_call_ = [](const void* f, size_t r0, size_t r1) {
+                (*static_cast<const std::decay_t<F>*>(f))(r0, r1);
+            };
             rows_ = rows;
             chunk_ = chunk;
             next_.store(0, std::memory_order_relaxed);
             gen_++;
         }
         cv_.notify_all();
-        work(fn, rows, chunk);
+        work(&fn, job_call_, rows, chunk);
         std::unique_lock lock(m_);
         job_ = nullptr;  // los que despierten tarde ya no entran
+        job_call_ = nullptr;
         done_cv_.wait(lock, [&] { return active_ == 0; });
     }
 
 private:
-    void work(const std::function<void(size_t, size_t)>& fn, size_t rows, size_t chunk) {
+    void work(const void* fn, void (*call)(const void*, size_t, size_t), size_t rows, size_t chunk) {
         for (;;) {
             const size_t r = next_.fetch_add(chunk, std::memory_order_relaxed);
             if (r >= rows) return;
-            fn(r, std::min(rows, r + chunk));
+            call(fn, r, std::min(rows, r + chunk));
         }
     }
     void start() {  // solo desde el hilo del envío (con g_mutex)
@@ -452,11 +461,12 @@ private:
         for (;;) {
             cv_.wait(lock, [&] { return job_ && gen_ != seen; });
             seen = gen_;
-            const std::function<void(size_t, size_t)>* fn = job_;
+            const void* fn = job_;
+            auto call = job_call_;
             const size_t rows = rows_, chunk = chunk_;
             active_++;
             lock.unlock();
-            work(*fn, rows, chunk);
+            work(fn, call, rows, chunk);
             lock.lock();
             if (--active_ == 0) done_cv_.notify_all();
         }
@@ -464,7 +474,8 @@ private:
     static constexpr int kThreads = 2;
     std::mutex m_;
     std::condition_variable cv_, done_cv_;
-    const std::function<void(size_t, size_t)>* job_ = nullptr;
+    const void* job_ = nullptr;
+    void (*job_call_)(const void*, size_t, size_t) = nullptr;
     size_t rows_ = 0, chunk_ = 1;
     std::atomic<size_t> next_{0};
     uint64_t gen_ = 0;
@@ -4728,6 +4739,7 @@ void Executor::astc_worker() {
     pthread_setname_np(pthread_self(), "AstcEncode");
     // Below the game's threads: this is catch-up work (the encoder's helper threads inherit it)
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10);
+    pin_background_thread();  // núcleos pequeños (lo crea NvnSubmit, que está en los grandes)
     std::vector<uint8_t> texels;
     for (;;) {
         AstcJob job;
@@ -5089,7 +5101,7 @@ bool Executor::decode_level(Texture& t, const LevelLayout& lv, const uint8_t* bl
             if (!rows) break;
             Staging::Alloc a = staging_->alloc(pitch * rows, 16);
             if (!a.data) return false;
-            const std::function<void(size_t, size_t)> fn = [&](size_t r0, size_t r1) {
+            const auto fn = [&](size_t r0, size_t r1) {
                 const uint32_t first = by + static_cast<uint32_t>(r0), count = static_cast<uint32_t>(r1 - r0);
                 const uint32_t y0 = first * 4 - by * 4;
                 bcn::decode(kind, slice + size_t{first} * block_row, lv.width_blocks, count, a.data + y0 * pitch, pitch, lv.width,
@@ -5348,7 +5360,7 @@ void Executor::upload(Texture& t) {
                     const size_t row_bytes = std::max<size_t>(size_t{lv.width_blocks} * bpb, 1);
                     if (linear_size >= kParallelDeswizzleMin && rows > 1 && !NVN_FLAG("single_thread_upload")) {
                         std::atomic<size_t> zero_total{0};
-                        const std::function<void(size_t, size_t)> fn = [&](size_t r0, size_t r1) {
+                        const auto fn = [&](size_t r0, size_t r1) {
                             size_t z = 0;
                             deswizzle_rows(lv, bpb, src, a.data, r0, r1, count_zeros ? &z : nullptr);
                             if (z) zero_total.fetch_add(z, std::memory_order_relaxed);
@@ -12805,6 +12817,7 @@ void Executor::warm_up(bool gentle) {
     if (!running.mine) return;
     pthread_setname_np(pthread_self(), "Precalentado");
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10);  // este hilo, por debajo de los del juego
+    pin_background_thread();  // núcleos pequeños (lo crea NvnSubmit, que está en los grandes)
     const auto start = std::chrono::steady_clock::now();
     std::vector<PipelineRecord> records = load_pipeline_records();
     std::vector<uint8_t> initial = driver_cache_.take_warm_data();

@@ -1404,7 +1404,10 @@ void pin_critical_thread() { pin_current_thread(); }
 
 void pin_background_thread() {
     const CpuMasks& m = cpu_masks();
-    if (!m.usable || affinity_off()) return;
+    // (2026-12-06, 2+6: antes solo con usable, así que en un 2+6 los hilos de segundo plano — PipelinesAsync,
+    // shader_preload — flotaban también por los dos núcleos rápidos, con NvnSubmit. Con executor_only también
+    // hay núcleos lentos a los que ir: todos menos los dos más rápidos.)
+    if (!m.on() || affinity_off()) return;
     cpu_set_t little;
     CPU_ZERO(&little);
     for (int cpu = 0; cpu < 64; cpu++)

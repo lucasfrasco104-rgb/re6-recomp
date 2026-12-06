@@ -866,6 +866,7 @@ std::unordered_map<uint64_t, AsyncShader> g_async;
 void async_shader_loop() {
     pthread_setname_np(pthread_self(), "ShaderAsync");
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 5);
+    nvn::pin_background_thread();  // núcleos pequeños (lo crea el ejecutor, que está en los grandes)
     t_prefetch = true;  // (its failures aren't counted or dumped: the executor translates those itself)
     for (;;) {
         std::pair<uint64_t, std::pair<uint64_t, const void*>> job;

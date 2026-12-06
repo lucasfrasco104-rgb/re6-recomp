@@ -225,12 +225,16 @@ void replay_loop() {
     // NvnSubmit, the busier of the two, there, and with this thread tied to the same core they took turns on it (RE6's
     // Mercenaries on an Odin 2, 5000 draws a frame, 2026-11-29: NvnSubmit 77 % and this one 46 % of one core; 4.8 us of
     // executor a draw, 4.3 with this thread on the four performance cores and NvnSubmit alone on the prime). So then:
-    // the next cores down, if they aren't the slowest ones.
+    // the next cores down, if they aren't the slowest ones. With two fastest cores (2+6: a Dimensity/Helio with two
+    // A76 and six A55), the same: NvnSubmit alone on the two, this thread on the second tier — or on the slowest tier
+    // when there is no second one (on a two-tier chip the six slow cores ARE the lowest tier). <datos>/record_fastest
+    // keeps it on the fastest cores, as before.
     {
         long best = 0, lowest = 0, next = 0;
-        cpu_set_t fastest, second;
+        cpu_set_t fastest, second, slowest;
         CPU_ZERO(&fastest);
         CPU_ZERO(&second);
+        CPU_ZERO(&slowest);
         const int n = static_cast<int>(sysconf(_SC_NPROCESSORS_CONF));
         std::vector<long> freq(n, 0);
         for (int i = 0; i < n; i++) {
@@ -248,8 +252,13 @@ void replay_loop() {
         for (int i = 0; i < n; i++) {
             if (best && freq[i] == best) CPU_SET(i, &fastest);
             if (next && freq[i] == next) CPU_SET(i, &second);
+            if (lowest && freq[i] == lowest) CPU_SET(i, &slowest);
         }
-        const cpu_set_t& mine = CPU_COUNT(&fastest) == 1 && CPU_COUNT(&second) >= 2 ? second : fastest;
+        cpu_set_t mine = fastest;
+        if (!NVN_FLAG("record_fastest") && CPU_COUNT(&fastest) <= 2) {
+            if (CPU_COUNT(&second) >= 2) mine = second;
+            else if (CPU_COUNT(&fastest) == 2 && CPU_COUNT(&slowest) >= 2) mine = slowest;
+        }
         if (CPU_COUNT(&mine) > 0) sched_setaffinity(0, sizeof mine, &mine);
     }
     prctl(PR_SET_TIMERSLACK, 10'000ul);  // (the naps: 100 us, not 100 to 150)

@@ -20,6 +20,7 @@
 #include "astcenc.h"
 #include "nnsdk/ini.h"
 #include "nnsdk/nvn/bcn.h"
+#include "nnsdk/nvn/commands.h"  // pin_background_thread
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/vk.h"
 
@@ -82,6 +83,7 @@ size_t g_write_bytes = 0;
 void writer() {
     pthread_setname_np(pthread_self(), "ASTCCache");
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 19);
+    nvn::pin_background_thread();  // núcleos pequeños (escribe en la SD, casi siempre dormido)
     for (;;) {
         std::pair<uint64_t, std::vector<uint8_t>> job;
         {
