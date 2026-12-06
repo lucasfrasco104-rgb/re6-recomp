@@ -87,6 +87,11 @@ final class Ini {
         ini.setOn("vertex_cache_128", true);
         ini.setOn("upload_budget", true);
         ini.setOn("warmup_on_load", true);
+        // An old no_warmup (the Performance page's warm-up toggle) skips warm-up entirely in the
+        // runtime even with warmup_on_load on — and every profile promises "warm-up back on", so
+        // the bundle clears it. The toggle itself still writes the key when the player turns
+        // warm-up off in the menu; it just doesn't survive a profile application.
+        ini.setOn("no_warmup", false);
         ini.setOn("no_readback_copies", true);
         ini.setOn("single_thread_pipelines", false);
         ini.setOn("bc_astc", false);
@@ -113,7 +118,10 @@ final class Ini {
     // profile was ever chosen (no opt_profile key yet) and no low-end preset is on; on other GPUs
     // it only turns the bundle on and leaves the resolution and frame rate the player had. The GPU
     // is only known after the first game start (gpu.txt), so on a very first run the Mali profile
-    // applies on the next start, once the GPU is known.
+    // applies on the next start, once the GPU is known — the profile attempt therefore has its own
+    // marker (opt_defaults_profile), set only on a start that knows the GPU; the v1 marker covers
+    // just the bundle. (Before this split, v1 was set on the first run even without gpu.txt and
+    // the profile block was skipped forever after.)
     // Before applying the Mali profile it snapshots what the profile is about to replace
     // (resolution, frame rate, fast textures, brightness) in low_end_prev_*, the same keys
     // SettingsMenu.saveLowEndPrev writes — so turning the preset off later puts back what the
@@ -129,33 +137,38 @@ final class Ini {
         Ini ini = new Ini(folder);
         if (ini.get("opt_defaults_v1") == null) {
             applyBundle(ini);
-            if (maliGpu) {
-                // The Mali profile below replaces the player's resolution and frame rate: snapshot
-                // them FIRST, before any write in this block, so turning the preset off later puts
-                // back what the player had (2026-12-06: before this the migration wrote low_end=1
-                // with no snapshot at all, and turning it off restored nothing). The same keys
-                // SettingsMenu.saveLowEndPrev writes, and only when no snapshot exists yet.
-                boolean freshProfile = ini.get("opt_profile") == null && ini.get("low_end") == null;
-                if (freshProfile && ini.get("low_end_prev_res") == null && ini.get("low_end_prev_fps") == null) {
-                    ini.set("low_end_prev_res", chosen(ini, RESOLUTIONS));
-                    ini.set("low_end_prev_fps", chosen(ini, FPS_CAPS));
-                    ini.set("low_end_prev_fast", ini.on("fast_textures") ? "1" : "0");
-                    ini.set("low_end_prev_bright", ini.get("color_brightness"));
-                }
-                ini.setOn("60fps", false);
-                ini.setOn("fps_30", true);
-                if (freshProfile) {
-                    ini.set("low_end", "1");
-                    ini.setOn("resolution_1080", false);
-                    ini.setOn("resolution_900", false);
-                    ini.setOn("resolution_540", true);
-                    ini.setOn("resolution_360", false);
-                    ini.setOn("no_shadows", false);
-                    ini.setOn("fast_textures", false);
-                    ini.set("opt_profile", "mali");
-                }
-            }
             ini.set("opt_defaults_v1", "1");
+        }
+        // The Mali profile attempt has its own marker, set only on a start that knows the GPU:
+        // on a very first run gpu.txt doesn't exist yet (maliGpu false), and marking the attempt
+        // done then — as the v1 block used to, setting v1 after the profile branch — skipped the
+        // block on every later start, so the profile never applied on a fresh install. Now it
+        // runs on the first start that knows the GPU, exactly as the comment above promises.
+        if (maliGpu && ini.get("opt_defaults_profile") == null) {
+            // The Mali profile below replaces the player's resolution and frame rate: snapshot
+            // them FIRST, before any write in this block, so turning the preset off later puts
+            // back what the player had (2026-12-06: before this the migration wrote low_end=1
+            // with no snapshot at all, and turning it off restored nothing). The same keys
+            // SettingsMenu.saveLowEndPrev writes, and only when no snapshot exists yet.
+            boolean freshProfile = ini.get("opt_profile") == null && ini.get("low_end") == null;
+            if (freshProfile && ini.get("low_end_prev_res") == null && ini.get("low_end_prev_fps") == null) {
+                ini.set("low_end_prev_res", chosen(ini, RESOLUTIONS));
+                ini.set("low_end_prev_fps", chosen(ini, FPS_CAPS));
+                ini.set("low_end_prev_fast", ini.on("fast_textures") ? "1" : "0");
+                ini.set("low_end_prev_bright", ini.get("color_brightness"));
+            }
+            applyFpsCap(ini, "fps_30");
+            if (freshProfile) {
+                ini.set("low_end", "1");
+                ini.setOn("resolution_1080", false);
+                ini.setOn("resolution_900", false);
+                ini.setOn("resolution_540", true);
+                ini.setOn("resolution_360", false);
+                ini.setOn("no_shadows", false);
+                ini.setOn("fast_textures", false);
+                ini.set("opt_profile", "mali");
+            }
+            ini.set("opt_defaults_profile", "1");
         }
         if (ini.get("opt_defaults_v2") == null) {
             if (ini.get("lsfg") == null && !new File(folder, "lsfg").exists()) ini.set("lsfg", "1");
@@ -172,6 +185,27 @@ final class Ini {
         for (int i = keys.length - 1; i >= 0; i--)
             if (ini.on(keys[i])) return keys[i];
         return "";
+    }
+
+    // The one frame-rate cap a profile chooses: every other cap key off first, so a leftover
+    // fps_45/fps_90/fps_120/fps_144 (or 60fps) can't outrank it — window.cpp's fps_cap() checks
+    // the higher caps before fps_30, so setOn("fps_30", true) alone left a stale fps_45 winning
+    // over the Mali profile's 30. cap "" or null means no cap (the game's own limit).
+    static void applyFpsCap(Ini ini, String cap) {
+        for (String k : FPS_CAPS) ini.setOn(k, k.equals(cap));
+    }
+
+    // The cap currently in force, alone: leftover cap keys off, keeping the one window.cpp would
+    // pick (its fps_cap() order below) — the effective cap doesn't change, only the stale keys
+    // that could outrank it later go away.
+    static void normalizeFpsCap(Ini ini) {
+        String cap = "";
+        for (String k : new String[] {"fps_144", "fps_120", "fps_90", "60fps", "fps_45", "fps_30", "fps_40", "fps_25", "fps_20"})
+            if (ini.on(k)) {
+                cap = k;
+                break;
+            }
+        applyFpsCap(ini, cap);
     }
 
     // Everything back to the defaults: the ini goes, and so do the old empty files of the given switches.

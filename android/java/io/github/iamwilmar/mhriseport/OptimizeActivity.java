@@ -603,6 +603,10 @@ public final class OptimizeActivity extends Activity {
         // row, so restoreLowEndPrev was a no-op — put back the cuts here, keeping the
         // resolution and frame rate the player picked (see SettingsMenu.applyOptProfile).
         if (!wasLowEnd && "torradeira".equals(wasProfile)) restoreLowEndCuts(ini);
+        // One cap only: restoreLowEndPrev already re-asserts the restored one above; when the
+        // preset was already off this just drops leftover cap keys above the player's own cap
+        // (a stale fps_45 would otherwise outrank it in window.cpp).
+        Ini.normalizeFpsCap(ini);
         Ini.applyBundle(ini);
         doneMessage = tr("Original settings restored.", "已恢复原始设置。", "Configurações originais restauradas.");
     }
@@ -626,8 +630,7 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("resolution_540", true);
         ini.setOn("resolution_360", false);
         ini.setOn("no_shadows", false);
-        ini.setOn("60fps", false);
-        ini.setOn("fps_30", true);
+        Ini.applyFpsCap(ini, "fps_30");
         ini.setOn("fast_textures", false);
         Ini.applyBundle(ini);
         if ("2".equals(wasLowEnd) || "torradeira".equals(wasProfile))
@@ -652,8 +655,7 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("resolution_540", false);
         ini.setOn("resolution_360", true);
         ini.setOn("no_shadows", true);
-        ini.setOn("60fps", false);
-        ini.setOn("fps_30", true);
+        Ini.applyFpsCap(ini, "fps_30");
         ini.setOn("fast_textures", true);
         Ini.applyBundle(ini);
         toasterBrightness(ini);
@@ -733,8 +735,7 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("resolution_540", true);
         ini.setOn("resolution_360", false);
         ini.setOn("no_shadows", true);
-        ini.setOn("60fps", false);
-        ini.setOn("fps_30", true);
+        Ini.applyFpsCap(ini, "fps_30");
         ini.setOn("fast_textures", false);
         Ini.applyBundle(ini);
         doneMessage = tr("Equilibrado 540p restored: 540p, 30 fps, dynamic resolution, fast textures off.",

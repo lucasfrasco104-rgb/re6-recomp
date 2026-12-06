@@ -4241,6 +4241,7 @@ void Executor::apply(const Command& c) {
                     }
                 }
                 copied_.clear();
+                repeat_seen_.clear();  // cambió el contenido: las claves de repeat hashean solo dirección+size del UBO, no el contenido; sin esto el draw repetido saldría con el uniform viejo
             } else if constexpr (std::is_same_v<T, cmd::UpdateBuffer>) {
                 // UpdateUniformBuffer (las constantes de cada draw en MH Rise): como ClearBuffer, se escribe la memoria
                 // del juego al reproducir, en su sitio del orden. Lo que la GPU tuviera de ese rango deja de valer, y de
@@ -4259,6 +4260,7 @@ void Executor::apply(const Command& c) {
                     drop_overlays(v.address, v.size);
                 }
                 copied_.invalidate(v.address, v.size);
+                repeat_seen_.clear();  // ídem: UpdateBuffer reescribe el UBO que las claves de repeat no ven cambiado
             } else if constexpr (std::is_same_v<T, cmd::BindImage>) {
                 StageBindings& b = st_.bindings[static_cast<int>(from_nvn_stage(v.stage))];
                 if (v.index >= 0 && v.index < kMaxImages) b.images[v.index] = v.handle;
@@ -4280,6 +4282,7 @@ void Executor::apply(const Command& c) {
                     NVN_LOG("F ReportValue %u -> %#llx (había %08x)\n", v.value, static_cast<unsigned long long>(v.address),
                             *reinterpret_cast<const uint32_t*>(v.address));
                 if (v.address) *reinterpret_cast<volatile uint32_t*>(v.address) = v.value;
+                if (v.address) repeat_seen_.clear();  // ídem: escribe 4 bytes en una dirección que puede caer dentro de un UBO ligado
             } else if constexpr (std::is_same_v<T, cmd::CopyBuffer>) {
                 if (frame_ == trace_frame_)
                     NVN_LOG("F CopyBuffer %#llx -> %#llx (%llu bytes)\n", (unsigned long long)v.src, (unsigned long long)v.dst,
@@ -4288,6 +4291,7 @@ void Executor::apply(const Command& c) {
                 // de balas que cuenta un compute al instanceCount de un draw indirecto.
                 if (copy_from_overlay(v.src, v.dst, v.size)) {
                     copied_.clear();
+                    repeat_seen_.clear();  // ídem: la copia GPU también reescribe el destino que las claves no ven
                     return;
                 }
                 // Los buffers son memoria del juego: la copia de la GPU es una copia de memoria aquí (y, si cae entera
@@ -4316,6 +4320,7 @@ void Executor::apply(const Command& c) {
                     }
                 }
                 copied_.clear();
+                repeat_seen_.clear();  // ídem: el destino cambió de contenido
             } else if constexpr (std::is_same_v<T, cmd::CopyTexture>) {
                 copy_texture(v);
             } else if constexpr (std::is_same_v<T, cmd::CopyBufferToTexture>) {
@@ -4345,6 +4350,10 @@ void Executor::apply(const Command& c) {
                         if (logged++ < 4) NVN_LOG("CopyBufferToTexture desde un buffer que escribió la GPU: se copia la memoria\n");
                     }
                     write_texels_to(*v.dst, &v.dst_view, &v.region, reinterpret_cast<const void*>(v.src), 0, 0);
+                    // (2026-12-06, ídem que UpdateBuffer) los texels cambiaron y texture_binds_ solo hashea
+                    // handles: sin olvidar las claves, un draw repetido que muestrea esta textura saldría con
+                    // el texel viejo.
+                    repeat_seen_.clear();
                 }
             } else if constexpr (std::is_same_v<T, cmd::Barrier>) {
                 nvn_barrier(v.bits);
@@ -4379,6 +4388,7 @@ void Executor::apply(const Command& c) {
                     asm volatile("mrs %0, cntvct_el0" : "=r"(report[1]));
                     memcpy(reinterpret_cast<void*>(v.address), report, sizeof report);
                 }
+                repeat_seen_.clear();  // ídem: el informe inmediato escribe 16 bytes en una dirección arbitraria (en la rama GPU se escribe tras el envío, fuera del pass)
                 if (frame_ == trace_frame_)
                     NVN_LOG("F ReportCounter tipo %d -> %#llx\n", v.type, static_cast<unsigned long long>(v.address));
             }
