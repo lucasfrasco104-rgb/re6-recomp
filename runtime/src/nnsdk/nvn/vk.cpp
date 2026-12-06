@@ -181,7 +181,8 @@ bool create(VkContext& c, bool system_driver) {
                                "VK_EXT_index_type_uint8",
                                "VK_EXT_extended_dynamic_state", "VK_KHR_imageless_framebuffer",
                                "VK_EXT_depth_clip_enable", "VK_KHR_dynamic_rendering",
-                               VK_QCOM_RENDER_PASS_STORE_OPS_EXTENSION_NAME}) {
+                               VK_QCOM_RENDER_PASS_STORE_OPS_EXTENSION_NAME,
+                               VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME, "VK_KHR_load_store_op_none"}) {
         bool found = false;
         for (const VkExtensionProperties& e : exts) found |= strcmp(e.extensionName, wanted) == 0;
         NVN_LOG("extensión %s: %s\n", wanted, found ? "sí" : "no");
@@ -259,11 +260,12 @@ bool create(VkContext& c, bool system_driver) {
     // mirrors are written and read there; find_memory takes the first type with the asked flags
     for (uint32_t k = 0; k < c.memory.memoryTypeCount; k++) {
         const VkMemoryPropertyFlags f = c.memory.memoryTypes[k].propertyFlags;
-        NVN_LOG("memoria: tipo %u en heap %u, flags 0x%x (%s%s%s%s)\n", k, c.memory.memoryTypes[k].heapIndex, f,
+        NVN_LOG("memoria: tipo %u en heap %u, flags 0x%x (%s%s%s%s%s)\n", k, c.memory.memoryTypes[k].heapIndex, f,
                 (f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? "device-local " : "",
                 (f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) ? "host-visible " : "",
                 (f & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ? "coherent " : "",
-                (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? "cached" : "");
+                (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? "cached " : "",
+                (f & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) ? "lazily-allocated" : "");
     }
     NVN_LOG("features: ASTC %d, BC %d, ETC2 %d, geometry %d, tess %d, anisotropía %d, escrituras en vértice %d y fragmento %d\n",
             features.textureCompressionASTC_LDR, features.textureCompressionBC, features.textureCompressionETC2,
@@ -475,6 +477,8 @@ bool create(VkContext& c, bool system_driver) {
         return false;
     }
     vkGetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
+    // Tile memory (ver el ejecutor): sin esta línea el log no dice si el NONE llegó a activarse en el teléfono.
+    NVN_LOG("load/store NONE: store %s, load %s\n", c.store_op_none ? "sí" : "no", c.load_op_none ? "sí" : "no");
     driver::check();
     c.shader_float16 = float16.shaderFloat16;
     if (draw_indirect_count) {
