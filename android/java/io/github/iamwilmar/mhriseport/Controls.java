@@ -49,8 +49,11 @@ final class Controls {
     // target), with quick shot (ZL + ZR) by them and the face buttons around the right edge. The middle of the right half
     // is left empty: dragging there turns the camera (the right stick). 2026-12-05: ZL, B and A sat on the game's
     // bottom-right HUD (health, ammo) in 21:9 — the screenshot shows ZL and B covering it — so the cluster moved up:
-    // ZL 0.73 -> 0.60, B 0.74 -> 0.60, A 0.90 -> 0.76, AIM 0.73 -> 0.60, R3 0.92 -> 0.84. A saved custom layout is
-    // untouched: this only changes the defaults for a fresh install.
+    // ZL 0.73 -> 0.60, B 0.74 -> 0.60, A 0.90 -> 0.76, AIM 0.73 -> 0.60, R3 0.92 -> 0.84. 2026-12-06 (Neon gamepad,
+    // frame 11): the top pills cluster at the top centre (MOD, MINUS, MENU, PLUS in one thin bar); the sizes now come
+    // from TouchPad.radius(), so a saved layout keeps its own scales and still gets the frame's sizes. A saved custom
+    // layout is untouched: this only changes the defaults for a fresh install (load() moves the four top pills of a
+    // layout that still has the old spread-out defaults).
     static final float[][] HOME = {
         {0.15f, 0.68f, 0.92f}, // LSTICK (floating: where the left thumb lands)
         {0.62f, 0.62f, 1}, // RSTICK (hidden: camera swipe)
@@ -63,12 +66,12 @@ final class Controls {
         {0.84f, 0.07f, 1}, // R  herb tablet
         {0.72f, 0.60f, 1.5f}, // ZL aim / cover
         {0.88f, 0.52f, 1.5f}, // ZR fire (aiming) / melee
-        {0.40f, 0.06f, 1}, // MINUS gadget menu
-        {0.60f, 0.06f, 1}, // PLUS pause
+        {0.480f, 0.069f, 1}, // MINUS gadget menu (top bar: left of MENU)
+        {0.559f, 0.069f, 1}, // PLUS pause (top bar: right of MENU)
         {0.045f, 0.70f, 1}, // L3 (hidden: RE6 doesn't use it)
         {0.62f, 0.84f, 1.2f}, // R3 shoulder swap
-        {0.50f, 0.06f, 1}, // MENU
-        {0.33f, 0.06f, 1}, // MOD
+        {0.520f, 0.069f, 1}, // MENU (top bar)
+        {0.441f, 0.069f, 1}, // MOD (top bar: the biohazard pill)
         {0.63f, 0.60f, 0.85f}, // AIM the aim assist on / off, left of ZL
         {0.76f, 0.40f, 0.9f}, // COMBO1 quick shot (ZL + ZR)
         {0.69f, 0.56f, 1}, // COMBO2
@@ -322,8 +325,24 @@ final class Controls {
             label[c.ordinal()] = prefs.getString("label_" + c.name(), null);
             image[c.ordinal()] = new java.io.File(images, c.name() + ".png").isFile();
         }
+        // 2026-12-06 (Neon gamepad, frame 11): the top pills cluster at the top centre. A saved layout that still
+        // has the old spread-out defaults moves with it; one the player dragged by hand is left alone.
+        moveTopDefault(Ctl.MOD, 0.33f, 0.06f);
+        moveTopDefault(Ctl.MINUS, 0.40f, 0.06f);
+        moveTopDefault(Ctl.MENU, 0.50f, 0.06f);
+        moveTopDefault(Ctl.PLUS, 0.60f, 0.06f);
         // Layouts saved before camera swipe had the right stick on: hide it once, like a new install
         if (prefs.getInt("layout_version", 1) < 2) shown[Ctl.RSTICK.ordinal()] = false;
+    }
+
+    // A top pill still sitting on its old spread-out default goes to the frame 11 top bar (HOME); any other
+    // position — the player's own — is left alone
+    private void moveTopDefault(Ctl c, float oldX, float oldY) {
+        float[] p = place[c.ordinal()];
+        if (Math.abs(p[0] - oldX) < 0.001f && Math.abs(p[1] - oldY) < 0.001f) {
+            p[0] = HOME[c.ordinal()][0];
+            p[1] = HOME[c.ordinal()][1];
+        }
     }
 
     void save() {

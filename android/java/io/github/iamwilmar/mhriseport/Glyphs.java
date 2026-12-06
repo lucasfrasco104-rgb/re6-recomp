@@ -6,16 +6,19 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 
-// The touch controls, drawn with paths (no images): dark glass. Each control is a see-through dark blue-grey well with
-// a thin bright blue edge, a faint blue halo outside it and a soft light across its top; the letters white, bold, with a
-// shadow. Pressed, the well lights up blue and the halo brightens. alpha (0..255) is the whole control's opacity.
+// The touch controls, drawn with paths (no images): Neon Biohazard (frame 11, approved 2026-12-05). Each control is a
+// see-through near-black well with a thin violet -> cyan gradient edge; the letters white, bold, with a shadow.
+// Pressed, the well lights up violet and the halo brightens. alpha (0..255) is the whole control's opacity.
 final class Glyphs {
     // The layout editor's bar: PANEL its background, EDGE / ACCENT its outline and highlights, TEXT, DARK_TEXT
     static final int WINE = 0xFF0E1826, DEEP = 0xFF07101A, BRONZE = 0xFF4A9BEA, GOLD = 0xFF7CC4FF, CREAM = 0xFFEAF4FF;
+    // Neon Biohazard (the task's exact palette): bg #07070D, panel #0C0C18, row #14141F, violet #A855F7,
+    // cyan #22D3EE, text #EAF2FC, dim #9A93B8.
     // INK the letters, RING the bright edge, RIM the halo, WELL the glass, LIT a pressed well, GLOW the pressed light,
-    // ARM the d-pad's cross, ARM_LIT an arm pressed, SHINE the light on top
-    static final int INK = 0xFFF4F8FF, RING = 0xFF5DB0FF, RIM = 0xFF2F7FD6, WELL = 0xFF0C1622, LIT = 0xFF1D4E86,
-            GLOW = 0xFF8FD4FF, ARM = 0xFF101C29, ARM_LIT = 0xFF2A6CB0, SHINE = 0xFFDCEEFF;
+    // ARM the d-pad's keys, ARM_LIT a key pressed, DIM the faint key edges
+    static final int VIOLET = 0xFFA855F7, CYAN = 0xFF22D3EE, DIM = 0xFF9A93B8;
+    static final int INK = 0xFFEAF2FC, RING = 0xFF22D3EE, RIM = 0xFFA855F7, WELL = 0xFF0C0C18, LIT = 0xFF5B21B6,
+            GLOW = 0xFF22D3EE, ARM = 0xFF14141F, ARM_LIT = 0xFFA855F7;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -42,6 +45,20 @@ final class Glyphs {
         return withAlpha(color, Math.max(0, Math.min(255, Math.round(alpha * k))));
     }
 
+    // The MOD pill's biohazard (res/drawable/ic_rail_biohazard.xml), set by TouchPad, tinted cyan there
+    android.graphics.drawable.Drawable biohazard;
+
+    // A violet -> cyan gradient, with the control's alpha baked in (a shader ignores the paint's alpha on its own)
+    private android.graphics.LinearGradient fillGradient(float x0, float y0, float x1, float y1, int alpha) {
+        return new android.graphics.LinearGradient(x0, y0, x1, y1, withAlpha(VIOLET, alpha), withAlpha(CYAN, alpha),
+                android.graphics.Shader.TileMode.CLAMP);
+    }
+    // The same gradient round a circle: cyan on the right, violet on the left (a sweep starts at 3 o'clock)
+    private android.graphics.SweepGradient ringGradient(float cx, float cy, int alpha) {
+        return new android.graphics.SweepGradient(cx, cy,
+                new int[] {withAlpha(CYAN, alpha), withAlpha(VIOLET, alpha), withAlpha(CYAN, alpha)}, null);
+    }
+
     // (the old plate, for what still draws flat: the colours of the new well and rim)
     private void plate(int alpha, boolean pressed, float stroke) {
         fill.setColor(pressed ? fade(LIT, alpha, 0.92f) : fade(WELL, alpha, 0.72f));
@@ -61,51 +78,24 @@ final class Glyphs {
         c.drawText(s, cx, y, text);
     }
 
-    private void diamond(Canvas c, float x, float y, float d, int color) {
-        path.reset();
-        path.moveTo(x, y - d);
-        path.lineTo(x + d, y);
-        path.lineTo(x, y + d);
-        path.lineTo(x - d, y);
-        path.close();
-        ink.setColor(color);
-        c.drawPath(path, ink);
-    }
-
-    // The round body: a soft shadow, the glass well, its light on top, the bright edge and the halo round it; pressed,
-    // the well lit blue and the halo stronger. well: a colour of the player's for the well (0: the glass); outline: the
-    // edge's width (0: none); marks: four small ticks on the edge (the larger round controls)
-    void disc(Canvas c, float cx, float cy, float r, boolean pressed, int alpha, int well, float outline, boolean marks) {
+    // The round body: a soft shadow, the glass well, the gradient edge and the violet halo round it; pressed,
+    // the well lit violet and the halo stronger. well: a colour of the player's for the well (0: the glass); outline: the
+    // edge's width (0: none)
+    void disc(Canvas c, float cx, float cy, float r, boolean pressed, int alpha, int well, float outline) {
         fill.setColor(fade(0xFF000000, alpha, 0.35f));
         c.drawCircle(cx, cy + r * 0.06f, r * 1.02f, fill);
         fill.setColor(pressed ? fade(LIT, alpha, 0.9f) : fade(well != 0 ? well : WELL, alpha, well != 0 ? 0.9f : 0.66f));
         c.drawCircle(cx, cy, r, fill);
-        shine(c, cx, cy, r, alpha);
         if (outline > 0) {
             edge.setColor(fade(RIM, alpha, pressed ? 0.55f : 0.28f));
             edge.setStrokeWidth(r * 0.09f * outline);
             c.drawCircle(cx, cy, r * 1.04f, edge);
-            edge.setColor(withAlpha(pressed ? GLOW : RING, alpha));
+            edge.setShader(ringGradient(cx, cy, alpha));
             edge.setStrokeWidth(r * 0.045f * outline);
             c.drawCircle(cx, cy, r * 0.98f, edge);
-            if (marks)
-                for (int i = 0; i < 4; i++) {  // (short ticks at the diagonals, on the edge)
-                    double an = Math.PI * 0.25 + i * Math.PI * 0.5;
-                    float ca = (float) Math.cos(an), sa = (float) Math.sin(an);
-                    edge.setStrokeWidth(r * 0.05f * outline);
-                    edge.setColor(fade(SHINE, alpha, 0.55f));
-                    c.drawLine(cx + ca * r * 0.88f, cy + sa * r * 0.88f, cx + ca * r * 0.98f, cy + sa * r * 0.98f, edge);
-                }
+            edge.setShader(null);
         }
         if (pressed) glow(c, cx, cy, r, alpha);
-    }
-
-    // The soft light across the top of a round control: a thin crescent
-    private void shine(Canvas c, float cx, float cy, float r, int alpha) {
-        edge.setColor(fade(SHINE, alpha, 0.22f));
-        edge.setStrokeWidth(r * 0.06f);
-        box.set(cx - r * 0.82f, cy - r * 0.82f, cx + r * 0.82f, cy + r * 0.82f);
-        c.drawArc(box, 200, 80, false, edge);
     }
 
     private void glow(Canvas c, float cx, float cy, float r, int alpha) {
@@ -127,38 +117,43 @@ final class Glyphs {
         fill.setColor(pressed ? fade(LIT, alpha, 0.9f) : fade(well != 0 ? well : WELL, alpha, well != 0 ? 0.9f : 0.66f));
         c.drawPath(shape, fill);
         if (outline > 0) {
+            android.graphics.RectF b = new android.graphics.RectF();
+            shape.computeBounds(b, true);
             edge.setColor(fade(RIM, alpha, pressed ? 0.55f : 0.28f));
             edge.setStrokeWidth(k * 0.12f * outline);
             c.drawPath(shape, edge);
-            edge.setColor(withAlpha(pressed ? GLOW : RING, alpha));
+            edge.setShader(fillGradient(b.left, b.top, b.right, b.top, alpha));
             edge.setStrokeWidth(k * 0.05f * outline);
             c.drawPath(shape, edge);
+            edge.setShader(null);
         }
-        // (the light along the top: the shape's upper edge, faint, inside)
-        android.graphics.RectF b = new android.graphics.RectF();
-        shape.computeBounds(b, true);
-        c.save();
-        c.clipPath(shape);
-        edge.setColor(fade(SHINE, alpha, 0.16f));
-        edge.setStrokeWidth(k * 0.08f);
-        float in = k * 0.22f;
-        c.drawLine(b.left + in * 1.5f, b.top + in, b.right - in * 1.5f, b.top + in, edge);
-        c.restore();
     }
 
-    // The function icon (Controls.ICONS, 0: none) the next face / shoulder / combo draws, faintly (30 % see-through),
-    // with its letters smaller beside it. TouchPad sets it before each of those and clears it after.
+    // The function icon (Controls.ICONS, 0: none) the next face / shoulder / combo draws. TouchPad sets it before
+    // each of those and clears it after.
     int hint;
-    static final float HINT_OPACITY = 0.7f;
-    private int hinted(int ink) { return withAlpha(ink, Math.round(255 * HINT_OPACITY)); }
 
-    // A, B, X, Y: the round body with its letter
-    void face(Canvas c, float cx, float cy, float r, String letter, boolean pressed, int alpha) {
-        disc(c, cx, cy, r, pressed, alpha, 0, 1, true);
+    // A, B, X, Y: the round body with its letter, a small function icon under it; A (grad) filled with the
+    // violet -> cyan gradient, the others dark glass with the gradient ring (frame 11)
+    void face(Canvas c, float cx, float cy, float r, String letter, boolean pressed, int alpha, boolean grad) {
+        if (grad) {
+            fill.setColor(fade(0xFF000000, alpha, 0.35f));
+            c.drawCircle(cx, cy + r * 0.06f, r * 1.02f, fill);
+            fill.setShader(fillGradient(cx - r, cy - r, cx + r, cy + r, alpha));
+            c.drawCircle(cx, cy, r, fill);
+            fill.setShader(null);
+            edge.setShader(ringGradient(cx, cy, alpha));
+            edge.setStrokeWidth(r * 0.045f);
+            c.drawCircle(cx, cy, r * 0.98f, edge);
+            edge.setShader(null);
+            if (pressed) glow(c, cx, cy, r, alpha);
+        } else {
+            disc(c, cx, cy, r, pressed, alpha, 0, 1);
+        }
         int ink = inkColor(alpha, pressed);
-        if (hint > 0) {  // (the icon in the middle, the letter small under it)
-            icon(c, cx, cy - r * 0.14f, r * 0.42f, hint, hinted(ink));
-            label(c, letter, cx, cy + r * 0.52f, r * 0.36f, ink);
+        if (hint > 0) {  // (the letter, the icon small under it)
+            label(c, letter, cx, cy, r * 0.95f, ink);
+            icon(c, cx, cy + r * 0.62f, r * 0.15f, hint, ink);
             return;
         }
         label(c, letter, cx, cy, r * 0.95f, ink);
@@ -228,20 +223,25 @@ final class Glyphs {
             tx = cx - d * w * 0.07f;
         }
         float ty = cy;
-        if (hint > 0) {  // (the icon, its name smaller beside it toward the middle of the screen)
-            float side = left ? 1 : -1;
-            icon(c, tx - side * h * 0.30f, ty, h * (trigger ? 0.30f : 0.32f), hint, hinted(inkC));
-            label(c, name, tx + side * h * 0.42f, ty, h * 0.36f, inkC);
+        if (hint > 0) {  // (the icon on the left, its name beside it — frame 11, the same on both sides)
+            float ix = cx - h * (trigger ? 0.48f : 0.38f);
+            if (hint == 11) {  // (fire: a dot, not the bullet — frame 11)
+                ink.setColor(withAlpha(CYAN, alpha));
+                c.drawCircle(ix, ty, h * 0.10f, ink);
+            } else {
+                icon(c, ix, ty, h * (trigger ? 0.18f : 0.19f), hint, withAlpha(CYAN, alpha));
+            }
+            label(c, name, cx + h * (trigger ? 0.05f : 0.16f), ty, h * (trigger ? 0.36f : 0.55f), inkC);
             return;
         }
         label(c, name, tx, ty, h * 0.55f, inkC);
     }
 
-    // Small round buttons: − and + (their bars), the menu (a gear), L3 and R3 (a stick seen from above, with its name)
+    // Small round buttons: − and + (their bars), the menu (a gear), L3 and R3 (just their name — frame 11)
     enum Small { MINUS, PLUS, MENU, L3, R3 }
 
     void small(Canvas c, float cx, float cy, float r, Small kind, boolean pressed, int alpha) {
-        disc(c, cx, cy, r, pressed, alpha, 0, 1, false);
+        disc(c, cx, cy, r, pressed, alpha, 0, 1);
         int color = inkColor(alpha, pressed);
         ink.setColor(color);
         float bar = r * 0.46f, thick = r * 0.15f;
@@ -261,21 +261,62 @@ final class Glyphs {
                 break;
             case L3:
             case R3:
-                edge.setColor(color);
-                edge.setStrokeWidth(r * 0.08f);
-                c.drawCircle(cx, cy - r * 0.2f, r * 0.32f, edge);
-                c.drawCircle(cx, cy - r * 0.2f, r * 0.12f, ink);
-                label(c, kind == Small.L3 ? "L3" : "R3", cx, cy + r * 0.42f, r * 0.42f, color);
+                label(c, kind == Small.L3 ? "L3" : "R3", cx, cy, r * 0.55f, color);
                 break;
         }
     }
 
-    // The aim assist's switch: a crosshair with ON / OFF under it; on, the well lit blue and the crosshair bright
+    // The top bar's pills (MOD / − / gear / +): a dark pill with a gradient border, its icon in cyan (frame 11).
+    // MINUS and PLUS keep the bars of small(); the gear is cyan; MOD is the biohazard drawable (or its letters).
+    static final int TOP_MOD = 0, TOP_MINUS = 1, TOP_MENU = 2, TOP_PLUS = 3;
+
+    void topPill(Canvas c, float cx, float cy, float r, int kind, boolean pressed, int alpha) {
+        float w = r * 1.42f, h = r * 1.07f;
+        box.set(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
+        path.reset();
+        path.addRoundRect(box, h * 0.30f, h * 0.30f, Path.Direction.CW);
+        body(c, path, h / 2, pressed, alpha, 0, 1);
+        int color = inkColor(alpha, pressed);
+        float bar = r * 0.46f, thick = r * 0.15f;
+        switch (kind) {
+            case TOP_MINUS:
+                ink.setColor(color);
+                box.set(cx - bar, cy - thick / 2, cx + bar, cy + thick / 2);
+                c.drawRoundRect(box, thick / 2, thick / 2, ink);
+                break;
+            case TOP_PLUS:
+                ink.setColor(color);
+                box.set(cx - bar, cy - thick / 2, cx + bar, cy + thick / 2);
+                c.drawRoundRect(box, thick / 2, thick / 2, ink);
+                box.set(cx - thick / 2, cy - bar, cx + thick / 2, cy + bar);
+                c.drawRoundRect(box, thick / 2, thick / 2, ink);
+                break;
+            case TOP_MENU:
+                gear(c, cx, cy, r * 0.34f, withAlpha(CYAN, alpha), pressed ? LIT : WELL, alpha);
+                break;
+            default:  // TOP_MOD
+                if (biohazard != null) {
+                    float s = r * 0.31f;
+                    biohazard.setAlpha(alpha);
+                    biohazard.setBounds(Math.round(cx - s), Math.round(cy - s), Math.round(cx + s), Math.round(cy + s));
+                    biohazard.draw(c);
+                } else {
+                    label(c, "MOD", cx, cy, r * 0.42f, color);
+                }
+                break;
+        }
+    }
+
+    // The aim assist's switch: a pill with a crosshair and ON / OFF; on, the pill lit violet (frame 11's MIRA pill)
     void aimToggle(Canvas c, float cx, float cy, float r, boolean on, boolean pressed, int alpha) {
-        disc(c, cx, cy, r, on || pressed, alpha, 0, 1, false);
+        float w = r * 2.4f, h = r * 1.4f;
+        box.set(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
+        path.reset();
+        path.addRoundRect(box, h / 2, h / 2, Path.Direction.CW);
+        body(c, path, h / 2, on || pressed, alpha, 0, 1);
         int color = on ? withAlpha(INK, alpha) : fade(INK, alpha, 0.55f);
-        icon(c, cx, cy - r * 0.16f, r * 0.42f, 9, color);
-        label(c, on ? "ON" : "OFF", cx, cy + r * 0.52f, r * 0.30f, color);
+        icon(c, cx - r * 0.55f, cy, r * 0.28f, 9, color);
+        label(c, on ? "ON" : "OFF", cx + r * 0.42f, cy, r * 0.32f, color);
     }
 
     // Un engranaje de ocho dientes con su agujero (el botón del menú)
@@ -298,9 +339,9 @@ final class Glyphs {
         c.drawCircle(cx, cy, r * 0.34f, ink);
     }
 
-    // La cruceta: una cruz con una flecha en cada brazo; dirs, los brazos pulsados (bit 0 arriba, 1 abajo, 2 izquierda,
-    // 3 derecha). plateColor, outline, picture and ownShape as in custom (a picture is cut to the cross, or alone in its
-    // own shape; it darkens while an arm is pressed)
+    // The d-pad: a chamfered plate with four rounded keys, cyan triangles; dirs, the keys pressed (bit 0 up, 1 down,
+    // 2 left, 3 right). plateColor, outline, picture and ownShape as in custom (a picture is cut to the plate, or
+    // alone in its own shape; it darkens while a key is pressed)
     void dpad(Canvas c, float cx, float cy, float half, int dirs, int alpha, int plateColor, float outline,
               android.graphics.Bitmap picture, boolean ownShape) {
         if (picture != null && ownShape) {
@@ -308,99 +349,78 @@ final class Glyphs {
             drawPicture(c, picture, alpha, dirs != 0);
             return;
         }
-        // (the round glass pad, a darker cross on it, white triangles; the arms pressed light up blue)
-        disc(c, cx, cy, half, false, alpha, plateColor, outline, false);
-        float hw = half * 0.3f, len = half * 0.78f;
-        crossPath(cx, cy, hw, len);
-        if (picture != null) {
+        // (the plate: dark glass with a violet -> cyan edge)
+        float round = half * 0.18f;
+        box.set(cx - half, cy - half, cx + half, cy + half);
+        path.reset();
+        path.addRoundRect(box, round, round, Path.Direction.CW);
+        fill.setColor(fade(plateColor != 0 ? plateColor : WELL, alpha, plateColor != 0 ? 0.9f : 0.66f));
+        c.drawPath(path, fill);
+        if (outline > 0) {
+            edge.setShader(fillGradient(cx - half, cy, cx + half, cy, alpha));
+            edge.setStrokeWidth(half * 0.03f * outline);
+            c.drawPath(path, edge);
+            edge.setShader(null);
+        }
+        float kh = half * 0.28f, at = half * 0.64f;
+        if (picture != null) {  // (the picture has its own arrows, or none: only the pressed keys over it)
             c.save();
             c.clipPath(path);
-            box.set(cx - half, cy - half, cx + half, cy + half);
             imagePaint.setAlpha(alpha);
             c.drawBitmap(picture, null, box, imagePaint);
             c.restore();
-        } else {
-            ink.setColor(fade(ARM, alpha, 0.55f));
-            c.drawPath(path, ink);
+            for (int d = 0; d < 4; d++) {
+                if ((dirs & (1 << d)) == 0) continue;
+                float kx = cx + (d == 2 ? -at : d == 3 ? at : 0), ky = cy + (d == 0 ? -at : d == 1 ? at : 0);
+                box.set(kx - kh, ky - kh, kx + kh, ky + kh);
+                fill.setColor(fade(ARM_LIT, alpha, 0.45f));
+                c.drawRoundRect(box, kh * 0.3f, kh * 0.3f, fill);
+            }
+            if (dirs != 0) glow(c, cx, cy, half, alpha / 2);
+            return;
         }
-        fill.setColor(fade(ARM_LIT, picture != null ? alpha / 2 : alpha, 0.85f));  // (the arms pressed)
-        if ((dirs & 1) != 0) { box.set(cx - hw, cy - len, cx + hw, cy - hw); c.drawRect(box, fill); }
-        if ((dirs & 2) != 0) { box.set(cx - hw, cy + hw, cx + hw, cy + len); c.drawRect(box, fill); }
-        if ((dirs & 4) != 0) { box.set(cx - len, cy - hw, cx - hw, cy + hw); c.drawRect(box, fill); }
-        if ((dirs & 8) != 0) { box.set(cx + hw, cy - hw, cx + len, cy + hw); c.drawRect(box, fill); }
-        if (dirs != 0) glow(c, cx, cy, half, alpha / 2);
-        if (picture != null) return;  // (the picture has its own arrows, or none)
-        diamond(c, cx, cy, hw * 0.34f, fade(INK, alpha, 0.85f));
         for (int d = 0; d < 4; d++) {
             boolean lit = (dirs & (1 << d)) != 0;
+            float kx = cx + (d == 2 ? -at : d == 3 ? at : 0), ky = cy + (d == 0 ? -at : d == 1 ? at : 0);
+            box.set(kx - kh, ky - kh, kx + kh, ky + kh);
+            fill.setColor(fade(lit ? ARM_LIT : ARM, alpha, lit ? 0.85f : 0.9f));
+            c.drawRoundRect(box, kh * 0.3f, kh * 0.3f, fill);
+            edge.setColor(fade(DIM, alpha, 0.5f));
+            edge.setStrokeWidth(half * 0.02f);
+            c.drawRoundRect(box, kh * 0.3f, kh * 0.3f, edge);
             float sx = d == 2 ? -1 : d == 3 ? 1 : 0, sy = d == 0 ? -1 : d == 1 ? 1 : 0;
-            float s2 = hw * 0.62f, at = half * (lit ? 0.72f : 0.68f), bx = at - s2 * 1.2f;
+            float s2 = half * 0.13f, tip = at + half * 0.14f, bs = at - half * 0.10f;
             path.reset();
-            path.moveTo(cx + sx * at, cy + sy * at);
-            path.lineTo(cx + sx * bx + sy * s2, cy + sy * bx + sx * s2);
-            path.lineTo(cx + sx * bx - sy * s2, cy + sy * bx - sx * s2);
+            path.moveTo(cx + sx * tip, cy + sy * tip);
+            path.lineTo(cx + sx * bs + sy * s2, cy + sy * bs + sx * s2);
+            path.lineTo(cx + sx * bs - sy * s2, cy + sy * bs - sx * s2);
             path.close();
-            ink.setColor(inkColor(alpha, lit));
+            ink.setColor(withAlpha(CYAN, alpha));
             c.drawPath(path, ink);
         }
+        if (dirs != 0) glow(c, cx, cy, half, alpha / 2);
     }
 
-    // A cross, arms hw half wide and len long from the centre (into path)
-    private void crossPath(float cx, float cy, float hw, float len) {
-        path.reset();
-        path.moveTo(cx - hw, cy - len);
-        path.lineTo(cx + hw, cy - len);
-        path.lineTo(cx + hw, cy - hw);
-        path.lineTo(cx + len, cy - hw);
-        path.lineTo(cx + len, cy + hw);
-        path.lineTo(cx + hw, cy + hw);
-        path.lineTo(cx + hw, cy + len);
-        path.lineTo(cx - hw, cy + len);
-        path.lineTo(cx - hw, cy + hw);
-        path.lineTo(cx - len, cy + hw);
-        path.lineTo(cx - len, cy - hw);
-        path.lineTo(cx - hw, cy - hw);
-        path.close();
-    }
-
-    // Un stick: la base con un aro de marcas cada 45 grados, y la seta donde va el dedo (kx, ky de -1 a 1, y hacia abajo
-    // positivo); con un dedo encima la seta se aclara, y en oro mientras es L3 / R3
-    // shape (Controls.SHAPES, 0 or 1 a circle) and plateColor are the base's, outline the width of its edges; picture is
-    // the knob, cut round or (ownShape) alone in its own shape
+    // Un stick: la base con un aro en gradiente violeta -> ciano, y la seta en gradiente con un punto blanco donde va
+    // el dedo (kx, ky de -1 a 1, y hacia abajo positivo); con un dedo encima la seta lleva un aro ciano, y mientras
+    // es L3 / R3 también. shape (Controls.SHAPES, 0 or 1 a circle) and plateColor are the base's, outline the width
+    // of its edges; picture is the knob, cut round or (ownShape) alone in its own shape
     void stick(Canvas c, float cx, float cy, float r, float kx, float ky, boolean held, boolean pressed, int alpha,
                int shape, int plateColor, float outline, android.graphics.Bitmap picture, boolean ownShape) {
         float round = shape <= 1 ? r : shape == 2 ? r * 0.38f : r * 0.08f;
         box.set(cx - r, cy - r, cx + r, cy + r);
-        // (the base: faint dark glass, a bright blue ring with its halo, small arrows at the four directions)
+        // (the base: faint dark glass, a gradient ring)
         fill.setColor(plateColor != 0 ? fade(plateColor, alpha, 0.7f) : fade(WELL, alpha, held ? 0.5f : 0.32f));
         c.drawRoundRect(box, round, round, fill);
         if (outline > 0) {
-            edge.setColor(fade(RIM, alpha, held ? 0.5f : 0.25f));
-            edge.setStrokeWidth(r * 0.08f * outline);
-            c.drawRoundRect(box, round, round, edge);
-            edge.setColor(withAlpha(RING, alpha));
-            edge.setStrokeWidth(r * 0.03f * outline);
+            edge.setShader(ringGradient(cx, cy, alpha));
+            edge.setStrokeWidth(r * 0.035f * outline);
             float in = r * 0.02f;
             box.set(cx - r + in, cy - r + in, cx + r - in, cy + r - in);
             c.drawRoundRect(box, Math.max(0, round - in), Math.max(0, round - in), edge);
-            edge.setColor(fade(RING, alpha, 0.3f));
-            edge.setStrokeWidth(r * 0.015f * outline);
-            float in2 = r * 0.2f;
-            box.set(cx - r + in2, cy - r + in2, cx + r - in2, cy + r - in2);
-            c.drawRoundRect(box, Math.max(0, round - in2), Math.max(0, round - in2), edge);
-            ink.setColor(fade(RING, alpha, 0.6f));
-            for (int i = 0; i < 4; i++) {  // (the four directions)
-                float sx = i == 0 ? 1 : i == 2 ? -1 : 0, sy = i == 1 ? 1 : i == 3 ? -1 : 0;
-                float at = r * 0.9f, s2 = r * 0.055f, bx = at - s2 * 1.4f;
-                path.reset();
-                path.moveTo(cx + sx * at, cy + sy * at);
-                path.lineTo(cx + sx * bx + sy * s2, cy + sy * bx + sx * s2);
-                path.lineTo(cx + sx * bx - sy * s2, cy + sy * bx - sx * s2);
-                path.close();
-                c.drawPath(path, ink);
-            }
+            edge.setShader(null);
         }
-        float knob = r * 0.42f, x = cx + kx * (r - knob * 0.6f), y = cy + ky * (r - knob * 0.6f);
+        float knob = r * 0.48f, x = cx + kx * (r - knob * 0.6f), y = cy + ky * (r - knob * 0.6f);
         if (picture != null) {
             if (ownShape) {
                 fitted(picture, x, y, knob);
@@ -422,8 +442,12 @@ final class Glyphs {
             }
             return;
         }
-        disc(c, x, y, knob, pressed, alpha, plateColor, outline, false);
-        if (held) {  // (a finger on it: its edge brighter)
+        fill.setShader(fillGradient(x - knob, y - knob, x + knob, y + knob, alpha));
+        c.drawCircle(x, y, knob, fill);
+        fill.setShader(null);
+        ink.setColor(withAlpha(INK, alpha));
+        c.drawCircle(x, y, knob * 0.17f, ink);
+        if (held || pressed) {  // (a finger on it: a cyan ring round the knob)
             edge.setColor(fade(GLOW, alpha, 0.8f));
             edge.setStrokeWidth(knob * 0.06f * Math.max(outline, 0.5f));
             c.drawCircle(x, y, knob * 0.98f, edge);
@@ -440,7 +464,7 @@ final class Glyphs {
         box.set(cx - r, cy - r, cx + r, cy + r);
         if (picture == null) {  // (the glass body: round, or the same layers in the chosen square)
             if (shape == 1) {
-                disc(c, cx, cy, r, pressed, alpha, plateColor, outline, true);
+                disc(c, cx, cy, r, pressed, alpha, plateColor, outline);
             } else {
                 Path shapePath = new Path();
                 shapePath.addRoundRect(new RectF(cx - r, cy - r, cx + r, cy + r), round, round, Path.Direction.CW);
@@ -702,21 +726,23 @@ final class Glyphs {
         }
     }
 
-    // Un combo: dos aros que se cruzan, y debajo los botones que pulsa ("A+X")
+    // Un combo: a pill with its function icon (or two rings) on the left and the buttons it presses on the right
     void combo(Canvas c, float cx, float cy, float r, String buttons, boolean pressed, int alpha) {
+        float w = r * 1.9f, h = r * 1.05f;
+        box.set(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
         Path shapePath = new Path();
-        shapePath.addRoundRect(new RectF(cx - r, cy - r * 0.8f, cx + r, cy + r * 0.8f), r * 0.45f, r * 0.45f, Path.Direction.CW);
-        body(c, shapePath, r * 0.8f, pressed, alpha, 0, 1);
+        shapePath.addRoundRect(box, h / 2, h / 2, Path.Direction.CW);
+        body(c, shapePath, h / 2, pressed, alpha, 0, 1);
         int color = inkColor(alpha, pressed);
         if (hint > 0) {
-            icon(c, cx, cy - r * 0.22f, r * 0.36f, hint, hinted(color));
+            icon(c, cx - r * 0.55f, cy, r * 0.22f, hint, color);
         } else {
             edge.setColor(color);
-            edge.setStrokeWidth(r * 0.07f);
-            c.drawCircle(cx - r * 0.2f, cy - r * 0.28f, r * 0.26f, edge);
-            c.drawCircle(cx + r * 0.2f, cy - r * 0.28f, r * 0.26f, edge);
+            edge.setStrokeWidth(r * 0.05f);
+            c.drawCircle(cx - r * 0.72f, cy, r * 0.17f, edge);
+            c.drawCircle(cx - r * 0.38f, cy, r * 0.17f, edge);
         }
-        float size = r * (buttons.length() <= 3 ? 0.55f : buttons.length() <= 6 ? 0.42f : 0.32f);
-        label(c, buttons, cx, cy + r * 0.38f, size, color);
+        float size = r * (buttons.length() <= 3 ? 0.36f : buttons.length() <= 6 ? 0.30f : 0.24f);
+        label(c, buttons, cx + r * 0.28f, cy, size, color);
     }
 }

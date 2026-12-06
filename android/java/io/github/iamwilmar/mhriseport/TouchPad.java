@@ -231,6 +231,13 @@ final class TouchPad extends View {
         for (int i = 0; i < MAX_FINGERS; i++) fingers[i] = new Finger();
         barText.setTextAlign(Paint.Align.CENTER);
         barText.setColor(Glyphs.CREAM);
+        // The MOD pill's biohazard (frame 11), tinted cyan like the menu rail's
+        android.graphics.drawable.Drawable bio = context.getDrawable(R.drawable.ic_rail_biohazard);
+        if (bio != null) {
+            bio = bio.mutate();
+            bio.setTint(Glyphs.CYAN);
+            glyphs.biohazard = bio;
+        }
     }
 
     // ---- dónde y cómo de grande es cada control ---------------------------------------------------------------------
@@ -263,17 +270,21 @@ final class TouchPad extends View {
     private boolean menuAside(Ctl c) { return c == Ctl.MENU && controllerHidden && !editing; }
     private float scale(Ctl c) { return cfg.place[c.ordinal()][2]; }
 
-    // El radio de un control (el de la mitad de su ancho para L, R, ZL y ZR)
+    // El radio de un control (el de la mitad de su ancho para L, R, ZL y ZR). Sizes from frame 11 (at 1080p, size
+    // 100 %): the stick 150 px across, the d-pad plate 200 px, the face buttons 104 px, the shoulder pills 110 px
+    // wide, the trigger pills 150 x 84 px, the top pills 64 x 48 px, R3 84 px across, the MIRA pill 110 x 64 px.
+    // The hit area follows the radius (reach = r x 1.25), as when the player resizes a control in the editor.
     private float radius(Ctl c) {
         float u = unit() * scale(c);
         switch (c) {
-            case LSTICK: case RSTICK: return 0.15f * u;
+            case LSTICK: case RSTICK: return 0.075f * u;
             case DPAD: return 0.13f * u;
-            case L: case R: return 0.075f * u;
-            case ZL: case ZR: return 0.06f * u;
-            case MINUS: case PLUS: case MENU: case MOD: case L3: case R3: return 0.042f * u;
+            case L: case R: return 0.051f * u;
+            case ZL: case ZR: return 0.046f * u;
+            case MINUS: case PLUS: case MENU: case MOD: return 0.042f * u;
+            case L3: case R3: return 0.032f * u;
             case AIM: return 0.05f * u;
-            case A: case B: case X: case Y: return 0.062f * u;
+            case A: case B: case X: case Y: return 0.048f * u;
             default: return 0.06f * u;  // combos
         }
     }
@@ -1188,6 +1199,10 @@ final class TouchPad extends View {
         Appearance state = artwork[k];
         boolean down = state.down;
         android.graphics.Bitmap picture = cfg.image[k] ? bitmap(ctl) : null;
+        if (ctl == Ctl.MOD && !cfg.styled(ctl)) {  // (its biohazard pill, unless it has a look of its own)
+            glyphs.topPill(c, x, y, r, Glyphs.TOP_MOD, down, a);
+            return;
+        }
         if (ctl == Ctl.MOD) {  // (its own text, or the look it was given)
             glyphs.custom(c, x, y, r, cfg.shape[k] == 0 ? 1 : cfg.shape[k], cfg.icon[k],
                     cfg.label[k] != null ? cfg.label[k] : "MOD", false, down, a, Controls.COLOR_FILLS[cfg.color[k]], picture,
@@ -1223,22 +1238,22 @@ final class TouchPad extends View {
                         cfg.fit[k]);
                 break;
             case A: case B: case X: case Y:
-                glyphs.face(c, x, y, r, ctl.name(), down, a);
+                glyphs.face(c, x, y, r, ctl.name(), down, a, ctl == Ctl.A);  // (A filled with the gradient)
                 break;
             case L: case R:
-                glyphs.shoulder(c, x, y, r * 2, r * 0.9f, ctl.name(), false, ctl == Ctl.L, down, a);
+                glyphs.shoulder(c, x, y, r * 2, r * 0.94f, ctl.name(), false, ctl == Ctl.L, down, a);
                 break;
             case ZL: case ZR:
-                glyphs.shoulder(c, x, y, r * 2, r * 1.3f, ctl.name(), true, ctl == Ctl.ZL, down, a);
+                glyphs.shoulder(c, x, y, r * 2, r * 1.12f, ctl.name(), true, ctl == Ctl.ZL, down, a);
                 break;
             case MINUS:
-                glyphs.small(c, x, y, r, Glyphs.Small.MINUS, down, a);
+                glyphs.topPill(c, x, y, r, Glyphs.TOP_MINUS, down, a);
                 break;
             case PLUS:
-                glyphs.small(c, x, y, r, Glyphs.Small.PLUS, down, a);
+                glyphs.topPill(c, x, y, r, Glyphs.TOP_PLUS, down, a);
                 break;
             case MENU:
-                glyphs.small(c, x, y, r, Glyphs.Small.MENU, down, a);
+                glyphs.topPill(c, x, y, r, Glyphs.TOP_MENU, down, a);
                 break;
             case AIM:
                 glyphs.aimToggle(c, x, y, r, host.aimAssistOn(), down, a);

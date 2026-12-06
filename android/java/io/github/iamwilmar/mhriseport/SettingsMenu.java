@@ -878,6 +878,12 @@ final class SettingsMenu {
     // Commits on release (rounded to step); the label follows the thumb live.
     private void sliderRow(int icon, String title, String subtitle, int min, int max, int step,
             IntSupplier get, IntConsumer set) {
+        sliderRow(icon, title, subtitle, min, max, step, "", get, set);
+    }
+
+    // The same, with a unit after the value ("%", like the frame's dead-zone slider).
+    private void sliderRow(int icon, String title, String subtitle, int min, int max, int step,
+            String unit, IntSupplier get, IntConsumer set) {
         LinearLayout r = new LinearLayout(activity);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
@@ -909,11 +915,11 @@ final class SettingsMenu {
         thumb.setShape(GradientDrawable.OVAL);
         thumb.setSize(dp(22), dp(22));
         bar.setThumb(thumb);
-        final TextView val = text(String.valueOf(cur), 16, GOLD, true);
+        final TextView val = text(String.valueOf(cur) + unit, 16, GOLD, true);
         val.setPadding(dp(10), 0, 0, 0);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
-                val.setText(String.valueOf(min + p));
+                val.setText(String.valueOf(min + p) + unit);
             }
             public void onStartTrackingTouch(SeekBar s) {
             }
@@ -922,7 +928,7 @@ final class SettingsMenu {
                 v = Math.max(min, Math.min(max, (v + step / 2) / step * step));
                 s.setProgress(v - min);
                 set.accept(v);
-                val.setText(String.valueOf(v));
+                val.setText(String.valueOf(v) + unit);
                 changed();
             }
         });
@@ -956,6 +962,36 @@ final class SettingsMenu {
         r.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         r.addView(text(tr("Open", "打开") + "  ›", 16, GOLD, true));
         r.setOnClickListener(v -> open.run());
+        list.addView(r);
+    }
+
+    // A row with a value on the right (the frame's "••••" key, "Adicionar ›"), no toggle and
+    // no "?": a tap runs open. Same plate, icon and subtitle as the toggle rows.
+    private void valueRow(int icon, String title, String subtitle, String value, int valueColor, Runnable open) {
+        LinearLayout r = new LinearLayout(activity);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(14), dp(12), dp(14), dp(12));
+        r.setBackground(plate(ROW, 1, 2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, 0);
+        r.setLayoutParams(lp);
+        if (icon != 0) r.addView(iconView(icon, GOLD), new LinearLayout.LayoutParams(dp(28), dp(28)));
+        LinearLayout labels = new LinearLayout(activity);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        if (icon != 0) labels.setPadding(dp(10), 0, 0, 0);
+        labels.addView(text(title, 16, CREAM, false));
+        if (subtitle != null) {
+            TextView s = text(subtitle, 13, DIM, false);
+            s.setPadding(0, dp(2), 0, 0);
+            labels.addView(s);
+        }
+        r.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView v = text(value, 16, valueColor, true);
+        v.setPadding(dp(8), 0, 0, 0);
+        r.addView(v);
+        r.setOnClickListener(x -> open.run());
         list.addView(r);
     }
 
@@ -1085,21 +1121,14 @@ final class SettingsMenu {
             "color_contrast", "color_brightness"};
 
     private void buildFilters() {
-        header(tr("VHS filter", "录像带滤镜"));
-        flag(tr("VHS look", "录像带风格"),
-                tr("The picture as a tape of it played on a TV: about 480 soft lines, colours that smear over outlines, "
-                        + "tape noise, lines that wobble a little and a bent strip at the bottom where the heads switch. "
-                        + "Menus and text get soft too. It costs less than FSR, which is left out while a filter is on. "
-                        + "With the PS1 look on as well, this one is shown. Applies at once.",
-                        "让画面像电视上播放的录像带：约 480 行的柔和画面、颜色溢出轮廓的拖影、磁带噪点、轻微的行抖动，以及底部磁头切换的扭曲条。菜单和文字也会变糊。开销比 FSR 还低（开启滤镜时不使用 FSR）。同时开着 PS1 风格时显示这一个。立即生效。"),
-                "vhs_filter", false);
-        header(tr("PS1 filter", "PS1 滤镜"));
-        flag(tr("PS1 look", "PS1 风格"),
-                tr("The picture as a TV of the late 90s showed a PlayStation: big pixels on a grid of about 240 lines, "
-                        + "15-bit colour with an ordered dither and a CRT's stronger colours. Menus and text get the big "
-                        + "pixels too. Applies at once (FSR is left out while a filter is on).",
-                        "让画面像 90 年代末电视上的 PS1：约 240 行的大像素网格、15 位色加有序抖动、CRT 般更浓的色彩。菜单和文字也会变成大像素。立即生效（开启滤镜时不使用 FSR）。"),
-                "ps1_filter", false);
+        // Frame 10's FILTROS section: one header, the two looks as Neon toggles.
+        header(tr("Filters", "滤镜"));
+        iconToggleRow(R.drawable.ic_row_tv, tr("VHS look", "录像带风格"),
+                tr("An old recording, with noise and faded colour", "像旧录像带：有噪点，颜色发旧"),
+                has("vhs_filter"), v -> put("vhs_filter", v != 0));
+        iconToggleRow(R.drawable.ic_row_film, tr("PS1 look", "PS1 风格"),
+                tr("Retro look: scanlines and big pixels", "复古画面：扫描线与大像素"),
+                has("ps1_filter"), v -> put("ps1_filter", v != 0));
         flag(tr("Scanlines", "扫描线"),
                 tr("Dark lines between the 240 lines of a CRT. With or without the PS1 look.", "模拟 CRT 的 240 行扫描线，可单独开启。"),
                 "ps1_scanlines", false);
@@ -1386,8 +1415,9 @@ final class SettingsMenu {
         note(tr("Shows about twice the game's fps (30 → 60) by making a picture between each two of the game's. With your own "
                 + "Lossless.dll (from Lossless Scaling on Steam, Windows: in the program's folder; not included with the "
                 + "app) it can use Lossless Scaling's; otherwise the port's own.", "在相邻两帧之间生成中间帧，例如将 30 帧提升至 60 帧。可用内置算法，也可从自己的 Windows 版 Lossless Scaling 程序目录导入 Lossless.dll。"));
-        toggle(tr("Frame generation", "帧生成"), tr("On or off while you play (the same as the in-game panel's row).", "游戏中可随时开关，与游戏内面板的选项相同。"),
-                () -> has("lsfg") ? 1 : 0, v -> ini.set("lsfg", v != 0 ? "1" : "0"));
+        iconToggleRow(R.drawable.ic_row_clapper, tr("Frame generation", "帧生成"),
+                tr("Creates extra frames with Lossless Scaling", "使用 Lossless Scaling 生成额外帧"),
+                has("lsfg"), v -> ini.set("lsfg", v != 0 ? "1" : "0"));
         if (dll.isFile()) {
             String[] kinds = {"Lossless Scaling", tr("Built-in", "内置")};
             String size = String.format(java.util.Locale.ROOT, "%.1f MB", dll.length() / 1048576.0);
@@ -1397,21 +1427,26 @@ final class SettingsMenu {
                 else builtin.mkdirs();
             });
         }
-        exclusive(tr("Target", "目标帧率"),
-                tr("Off: one generated picture between each two real ones (30 → 60). With a target, as many as it takes to "
-                        + "reach it, like Lossless Scaling's adaptive mode: at 20 real fps two (60), on a 120 Hz screen up "
-                        + "to three. Never above the screen's refresh rate, and each extra picture costs about as much GPU "
-                        + "as the first, so on a busy GPU it can slow the real frames down. The built-in generator does "
-                        + "this more cheaply than Lossless Scaling's. Applies at once.", "关闭时每两帧间插入一帧。设定目标后按需插帧，例如从 20 帧到 60 帧需插入两帧，最高不超过屏幕刷新率。每多插一帧都会增加 GPU 负载，可能拉低实际帧率。内置算法开销较低。立即生效。"),
-                new String[] {tr("Off (2x)", "关闭（2 倍）"), "60 fps", "90 fps", "120 fps"},
-                new String[] {null, "fg_target_60", "fg_target_90", "fg_target_120"});
+        // Frame 10's "Alvo": the same four targets, as a segmented pill (2x / 60 / 90 / 120).
+        final String[] targetFiles = {null, "fg_target_60", "fg_target_90", "fg_target_120"};
+        segmentedRow(R.drawable.ic_row_refresh, tr("Target", "目标帧率"),
+                tr("How many frames to generate per game frame", "每帧游戏画面生成多少帧"),
+                new String[] {"2x", "60", "90", "120"},
+                () -> {
+                    for (int i = targetFiles.length - 1; i > 0; i--)
+                        if (has(targetFiles[i])) return i;
+                    return 0;
+                }, v -> {
+                    for (int i = 1; i < targetFiles.length; i++) put(targetFiles[i], i == v);
+                });
         File half = new File(folder, "lsfg_flow_50"), full = new File(folder, "lsfg_flow_100");
         int level = full.exists() ? 2 : half.exists() ? 1 : 0;
-        String[] presets = own ? new String[] {tr("Light (motion at 1/4)", "轻量（运动分辨率 1/4）"), tr("Balanced (motion at 1/3)", "均衡（运动分辨率 1/3）"), tr("Sharp (motion at 1/2)", "清晰（运动分辨率 1/2）")}
-                               : new String[] {tr("Light (flow 25 %)", "轻量（光流 25%）"), tr("Balanced (flow 50 %)", "均衡（光流 50%）"), tr("Sharp (flow 100 %)", "清晰（光流 100%）")};
-        pick(tr("Quality Preset", "质量预设"), tr("How finely ", "调整") + (own ? tr("the generator", "帧生成算法") : "Lossless Scaling") + tr(" follows motion. Higher is "
-                + "sharper with less smearing, and heavier on the GPU (each step about twice the work). Applies at once.", "的运动追踪精度。越高越清晰、拖影越少，每升一级 GPU 工作量约翻倍。立即生效。"),
-                presets, level, k -> {
+        // Frame 10's "Qualidade": the same three levels (0/1/2), as a segmented pill. The old
+        // drop-down showed the flow / motion detail in brackets; the frame shows short labels.
+        segmentedRow(R.drawable.ic_row_palette, tr("Quality", "质量"),
+                tr("Light is fastest; Sharp has fewer artifacts", "轻量最快，清晰的伪影最少"),
+                new String[] {tr("Light", "轻量"), tr("Balanced", "均衡"), tr("Sharp", "清晰")},
+                () -> level, k -> {
                     Drivers.deleteTree(half);
                     Drivers.deleteTree(full);
                     if (k == 1) half.mkdirs();
@@ -1440,88 +1475,121 @@ final class SettingsMenu {
         }), false);
     }
 
+    // The System page (Figma frames 08 + 09, one scrollable page): GPU work, CPU, memory and
+    // shaders, then Multiplayer — every row a Neon toggle / segmented pill / value row, with
+    // the frame's own icon, title and short subtitle. Only the presentation changed: every
+    // row reads and writes the same ini switch as the old flag() / exclusive() row did.
     private void buildPerformance() {
         header(tr("GPU work", "GPU 负载"));
-        flag(tr("Skip empty GPU barriers", "跳过空 GPU 屏障"),
-                tr("About half of the GPU's full stops in a frame come right after another one with nothing in between, and "
-                        + "still make the GPU wait and flush. On: those are skipped (less waiting, a little less heat). Off "
-                        + "by default: if graphics glitch with it on, turn it off. Applies at once.", "省略中间没有任务的连续 GPU 屏障，减少等待与发热。默认关闭，若开启后画面异常可关闭。立即生效。"),
-                "tight_barriers", false);
-        flag(tr("Lighter GPU barriers", "更轻的 GPU 屏障"),
-                tr("Many of the game's GPU stops in play only ask the GPU to finish drawing pixels before drawing more. "
-                        + "On: those wait for the pixel work only instead of the whole GPU (less waiting, a little "
-                        + "less heat). Off by default: if graphics glitch with it on, turn it off. Applies at once.",
-                        "游戏中许多 GPU 屏障只要求先画完像素。开启后这些屏障只等待像素部分，而不是整个 GPU（等待更少，发热略低）。默认关闭，若开启后画面异常可关闭。立即生效。"),
-                "barrier_bits", false);
-        flag(tr("Fast textures", "快速纹理"),
-                tr("For speed over accuracy: each draw's textures are looked up by where the game keeps them ("
-                        + "not what they are now), and textures the CPU rewrites are checked every other frame. Less CPU time "
-                        + "in busy places, but old glitches can come back: blood as big patches, magnified particles, a texture "
-                        + "a frame late. Applies at once.", "以准确性换取速度：按游戏存放纹理的位置查找每次绘制的纹理，CPU 改写的纹理隔帧检查。人多的场景 CPU 负担更低，但旧问题可能重现：血迹变成大块、粒子被放大、纹理晚一帧更新。立即生效。"),
-                "fast_textures", false);
-        exclusive(tr("Pipeline worker threads", "管线编译线程数"),
-                tr("Threads available to build GPU pipelines. More can finish shader warm-up sooner. "
-                        + "A draw waits if its pipeline is still being built. Takes effect on the next start.", "可用于编译 GPU 管线的线程数。增加线程可加快预热；绘制仍会等待正在构建的管线。下次启动生效。"),
+        iconToggleRow(R.drawable.ic_row_bolt, tr("Skip empty GPU barriers", "跳过空 GPU 屏障"),
+                tr("Half of the GPU's stops are empty — skipping them runs cooler", "GPU 停顿有一半是空的，跳过它们发热更低"),
+                has("tight_barriers"), v -> put("tight_barriers", v != 0));
+        iconToggleRow(R.drawable.ic_row_refresh, tr("Lighter GPU barriers", "更轻的 GPU 屏障"),
+                tr("Waits only for the pixel work, not the whole GPU", "只等待像素绘制完成，而不是整个 GPU"),
+                has("barrier_bits"), v -> put("barrier_bits", v != 0));
+        iconToggleRow(R.drawable.ic_row_layers, tr("Fast textures", "快速纹理"),
+                tr("Less CPU in busy places; may bring back an old glitch", "人多的场景 CPU 负担更低，可能带回旧的画面问题"),
+                has("fast_textures"), v -> put("fast_textures", v != 0));
+        final String[] threadFiles = {null, "pipeline_threads_1", "pipeline_threads_3", "pipeline_threads_4"};
+        segmentedRow(R.drawable.ic_row_gear, tr("Pipeline worker threads", "管线编译线程数"),
+                tr("More threads finish shader warm-up sooner", "更多线程可更快完成着色器预热"),
                 new String[] {tr("2 (default)", "2（默认）"), "1", "3", "4"},
-                new String[] {null, "pipeline_threads_1", "pipeline_threads_3", "pipeline_threads_4"});
-        flag(tr("Asynchronous presentation", "异步呈现"),
-                tr("Puts each finished frame on screen from a thread of its own (like Eden's setting), so the renderer starts "
-                        + "the next frame instead of waiting for the screen. Can give a few fps back on a busy phone. Off by "
-                        + "default: if the picture stutters or tears with it, turn it off. Applies at once.", "使用独立线程呈现已完成的帧，让渲染器提前开始下一帧。部分设备可提高帧率。若出现抖动或撕裂可关闭，默认关闭。立即生效。"),
-                "async_present", false);
-        flag(tr("GPU texture unswizzle", "GPU 纹理重排"),
-                tr("Switch textures are stored in a tiled order, and each one is put back in plain rows before the GPU gets "
-                        + "it. On: the GPU does that instead of the CPU, which then only copies each texture as it is, so "
-                        + "loading an area or new enemies stutters less (like Eden's option). Off by default until it's been "
-                        + "tried on more phones. Applies at once.", "使用 GPU 将 Switch 的分块纹理重排为行布局，CPU 只需复制原始数据，可减轻载入区域或新敌人时的卡顿。默认关闭，立即生效。"),
-                "gpu_unswizzle", false);
+                () -> {
+                    for (int i = threadFiles.length - 1; i > 0; i--)
+                        if (has(threadFiles[i])) return i;
+                    return 0;
+                }, v -> {
+                    for (int i = 1; i < threadFiles.length; i++) put(threadFiles[i], i == v);
+                });
+        iconToggleRow(R.drawable.ic_row_monitor, tr("Asynchronous presentation", "异步呈现"),
+                tr("The next frame starts without waiting for the screen", "下一帧开始前不用等待屏幕显示"),
+                has("async_present"), v -> put("async_present", v != 0));
+        iconToggleRow(R.drawable.ic_row_swap, tr("GPU texture unswizzle", "GPU 纹理重排"),
+                tr("The GPU reorders the textures; the CPU only copies", "由 GPU 重排纹理，CPU 只需复制"),
+                has("gpu_unswizzle"), v -> put("gpu_unswizzle", v != 0));
         if (gpu.adreno()) {
             header("GPU");
-            flag(tr("GPU boost (Adreno)", "GPU 加速（Adreno）"),
-                    tr("Keeps the Adreno at its top clock while the game is open (libadrenotools' turbo, no root needed), "
-                            + "so it doesn't slow down between frames. Hotter and more battery; the phone still throttles "
-                            + "when it gets too hot. Turned off when you leave the game. Applies at once.", "通过 libadrenotools 在前台保持较高 GPU 频率，无需 root。会增加功耗与发热，过热时仍可能降频。离开游戏时关闭。立即生效。"),
-                    "adreno_turbo", false);
+            // Not in the frames (Adreno only): same Neon toggle, the gauge icon is shared with
+            // the fast-cores row below — both are about speed.
+            iconToggleRow(R.drawable.ic_row_gauge, tr("GPU boost (Adreno)", "GPU 加速（Adreno）"),
+                    tr("Keeps the Adreno at its top clock while playing", "游戏时保持 Adreno 满频运行"),
+                    has("adreno_turbo"), v -> put("adreno_turbo", v != 0));
         }
         header("CPU");
-        flag(tr("Performance hints", "性能提示"),
-                tr("Tells Android how long each frame should take and how much work it took, so it raises the clocks in "
-                        + "time instead of letting them drop on every wait (Android 13 or newer). Usually a steadier pace.", "向 Android 13 及以上报告每帧的目标和实际耗时，帮助系统及时调频，使帧间隔更稳定。"),
-                "no_adpf", true);
-        flag(tr("Game threads on the fast cores", "将游戏线程绑定至大核"),
-                tr("The three threads that build each frame go on the fast cores (if the phone has at least three). Off: "
-                        + "Android places them.", "设备至少有三个高性能核心时，将三个主要帧处理线程绑定至大核。关闭后由 Android 调度。"),
-                "no_affinity", true);
+        iconToggleRow(R.drawable.ic_row_bulb, tr("Performance hints", "性能提示"),
+                tr("Android raises the clocks at the right time (Android 13+)", "Android 在合适的时机升频（Android 13 及以上）"),
+                !has("no_adpf"), v -> put("no_adpf", v == 0));
+        iconToggleRow(R.drawable.ic_row_gauge, tr("Game threads on the fast cores", "将游戏线程绑定至大核"),
+                tr("The 3 frame threads go to the big cores", "三个帧处理线程使用大核"),
+                !has("no_affinity"), v -> put("no_affinity", v == 0));
         header(tr("Memory and shaders", "内存与着色器"));
-        flag(tr("Low memory", "低内存模式"),
-                tr("Smaller caches, as on a phone with less than 5 GB (it's already like that there). Takes effect on the "
-                        + "next start.", "减小缓存。内存不足 5 GB 的设备默认启用。下次启动生效。"),
-                "low_memory", false);
-        flag(tr("Shader warm-up", "着色器预热"),
-                tr("At start it builds the pipelines seen in earlier runs, so they don't drop frames when they appear. "
-                        + "Takes effect on the next start.", "启动时编译之前用过的管线，减少它们再次出现时的卡顿。下次启动生效。"),
-                "no_warmup", true);
-        flag(tr("Async shaders", "异步着色器"),
-                tr("A shader the game hasn't used before is translated in the background, and what needs it shows a moment "
-                        + "late the first time. Off: the game stops until it's translated (a short freeze).", "后台翻译首次出现的着色器，对应物体可能稍晚显示。关闭后游戏会等待翻译完成。"),
-                "no_async_shaders", true);
-        flag(tr("Pipelines on one thread", "单线程管线编译"),
-                tr("No background threads or warm-up: more stutter, but some drivers crash building several at once "
-                        + "(PowerVR is like that by itself). Takes effect on the next start.", "关闭后台编译及预热，可能增加卡顿，适用于并行编译会崩溃的驱动。PowerVR 默认启用。下次启动生效。"),
-                "single_thread_pipelines", false);
-        header(tr("Pipeline cache", "管线缓存"));
-        action(tr("Clear pipeline cache", "清除管线缓存"),
-                tr("Deletes the driver pipeline cache (pipelines.bin) and the warm-up records: the next start rebuilds "
-                        + "them, so use it only if a pipeline build keeps crashing.",
-                        "删除驱动管线缓存（pipelines.bin）及预热记录：下次启动会重新生成，仅在管线编译持续崩溃时使用。"),
-                () -> {
-                    if (folder != null) {
-                        new File(folder, "pipelines.bin").delete();
-                        new File(folder, "pipelines_estado.bin").delete();
-                    }
-                    build();
+        iconToggleRow(R.drawable.ic_row_memory, tr("Low memory", "低内存模式"),
+                tr("Smaller caches, like a phone with less than 5 GB", "使用更小的缓存，适合内存不足 5 GB 的手机"),
+                has("low_memory"), v -> put("low_memory", v != 0));
+        iconToggleRow(R.drawable.ic_row_flame, tr("Shader warm-up", "着色器预热"),
+                tr("Builds the pipelines used before, without hitches", "提前编译之前用过的管线，避免卡顿"),
+                !has("no_warmup"), v -> put("no_warmup", v == 0));
+        iconToggleRow(R.drawable.ic_row_shaders, tr("Async shaders", "异步着色器"),
+                tr("A new shader is translated in the background", "新着色器在后台翻译"),
+                !has("no_async_shaders"), v -> put("no_async_shaders", v == 0));
+        iconToggleRow(R.drawable.ic_row_link, tr("Pipelines on one thread", "单线程管线编译"),
+                tr("No background threads; some drivers need this", "没有后台线程，部分驱动需要这样"),
+                has("single_thread_pipelines"), v -> put("single_thread_pipelines", v != 0));
+        // The cache line, like the frame: the size in dim text on the left, "Limpar ›" on the right.
+        // Same files deleted as the old action did (pipelines.bin + pipelines_estado.bin).
+        LinearLayout cache = new LinearLayout(activity);
+        cache.setOrientation(LinearLayout.HORIZONTAL);
+        cache.setGravity(Gravity.CENTER_VERTICAL);
+        cache.setPadding(dp(14), dp(12), dp(14), dp(12));
+        cache.setBackground(plate(ROW, 1, 2));
+        LinearLayout.LayoutParams cacheLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        cacheLp.setMargins(0, dp(4), 0, 0);
+        cache.setLayoutParams(cacheLp);
+        cache.addView(text(tr("Pipeline cache: ", "管线缓存：") + pipelineCacheSize(), 14, DIM, false),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        cache.addView(text(tr("Clear", "清除") + "  ›", 16, GOLD, true));
+        cache.setOnClickListener(v -> {
+            if (folder != null) {
+                new File(folder, "pipelines.bin").delete();
+                new File(folder, "pipelines_estado.bin").delete();
+            }
+            build();
+        });
+        list.addView(cache);
+        // Multiplayer (frame 09's second half): the same three rows as the full Multiplayer page,
+        // backed by the same files (lan_search, hub_key, hub_servers). The full page, with the
+        // direct hosts, the port and the server list, is still the rail's Multiplayer section.
+        header(tr("Multiplayer", "联机"));
+        List<String> lan = lines("lan_search");
+        final boolean lanOn = lan.isEmpty() || !lan.get(0).equals("off");
+        iconToggleRow(R.drawable.ic_row_wifi, tr("Find rooms on this Wi-Fi", "自动搜索同一 Wi-Fi 的房间"),
+                tr("A search asks who has an open room", "搜索时会询问谁开着房间"),
+                lanOn, v -> {
+                    if (v != 0) {
+                        if (folder != null) new File(folder, "lan_search").delete();
+                    } else writeLines("lan_search", Arrays.asList("off"));
                 });
-        note(tr("Pipeline cache: ", "管线缓存：") + pipelineCacheSize());
+        List<String> key = lines("hub_key");
+        valueRow(R.drawable.ic_row_key, tr("Matchmaking key", "匹配密钥"),
+                tr("Only players with the same key see your rooms", "只有使用相同密钥的玩家能看到你的房间"),
+                key.isEmpty() ? tr("None", "无") : "••••", CREAM,
+                () -> ask(tr("Matchmaking key", "匹配密钥"), tr("Empty for public rooms", "公开房间请留空"),
+                        key.isEmpty() ? "" : key.get(0), 64, text -> {
+                            if (text.isEmpty()) {
+                                if (folder != null) new File(folder, "hub_key").delete();
+                            } else writeLines("hub_key", Arrays.asList(text));
+                        }));
+        valueRow(R.drawable.ic_row_server, tr("Add server", "添加服务器"),
+                tr("IP or IP:port, default port 39510", "IP 或 IP:端口，默认端口 39510"),
+                tr("Add", "添加") + "  ›", GOLD,
+                () -> ask(tr("Add server", "添加服务器"), tr("host or host:port", "主机或主机:端口"), "", 128, text -> {
+                    if (text.isEmpty() || text.startsWith("#")) return;
+                    List<String> l = servers();
+                    if (!l.contains(text) && !l.contains("#" + text)) l.add(text);
+                    writeLines("hub_servers", l);
+                }));
+        note(tr("Changes are saved at once • some need a restart", "设置即时保存 • 部分需重启生效"));
     }
 
     // The game's Local Play over IP (runtime/src/nnsdk/ldn.cpp). On the same Wi-Fi a search finds the hosts by
@@ -2079,8 +2147,11 @@ final class SettingsMenu {
 
     private void buildController() {
         header(tr("Controller", "实体手柄"));
-        number(tr("Dead zone", "死区"), tr("How far a controller stick moves before it counts (both sticks).", "实体手柄左右摇杆离开中心多远后开始响应。"), 0, 40, 1, " %",
-                () -> cfg.padDeadzone, v -> cfg.padDeadzone = v);
+        // Frame 10's MAPEAMENTO row: the dead zone as a slider with %, like the frame's 12%.
+        // Same range, step and backing field as the old number row (cfg.padDeadzone).
+        sliderRow(R.drawable.ic_row_pad, tr("Dead zone", "死区"),
+                tr("How much the stick ignores at the center", "摇杆在中心附近忽略的幅度"),
+                0, 40, 1, "%", () -> cfg.padDeadzone, v -> cfg.padDeadzone = v);
         number(tr("Analog triggers", "模拟扳机"),
                 tr("How far an analog trigger travels before it presses ZL / ZR.", "实体扳机按下多少行程后触发 ZL / ZR。"), 10, 90, 5, " %",
                 () -> cfg.trigger, v -> cfg.trigger = v);
@@ -2902,8 +2973,10 @@ final class SettingsMenu {
 
     // ---- rows -----------------------------------------------------------------------------------------------------------
 
+    // Section titles are small, cyan and uppercase, like the approved frames
+    // (TRABALHO DA GPU, MULTIPLAYER, FILTROS ...); Chinese has no case, so it is untouched.
     private void header(String title) {
-        TextView t = text(title, 18, GOLD, true);
+        TextView t = text(title.toUpperCase(java.util.Locale.ROOT), 18, GOLD, true);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setPadding(dp(4), dp(16), 0, dp(4));
         list.addView(t);

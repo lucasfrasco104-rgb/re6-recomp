@@ -1,0 +1,12 @@
+<!-- Figma frame 09 icon, exported from "RE6 Recomp \u2014 Neon Biohazard UI".
+     One 36x36 path; fill is a neutral white placeholder \u2014 the colour comes
+     from the runtime tint in SettingsMenu (never hardcode a colour here). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="36"
+    android:viewportHeight="36">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M 12.58 36 H 18.24 L 36 18.24 V 12.58 M 32 36 C 33.1 36 34.1 35.56 34.82 34.82 C 35.56 34.1 36 33.1 36 32 V 28 L 28 36 M 4 0 C 2.9391 0 1.9217 0.4214 1.1716 1.1716 C 0.4214 1.9217 0 2.9391 0 4 V 8 L 8 0 M 17.76 0 L 0 17.76 V 23.42 L 23.42 0 M 33 0.16 L 0.16 33 C 0.34 33.7 0.7 34.32 1.18 34.82 C 1.68 35.3 2.3 35.66 3 35.84 L 35.86 3 C 35.48 1.6 34.4 0.52 33 0.16 Z"/>
+</vector>

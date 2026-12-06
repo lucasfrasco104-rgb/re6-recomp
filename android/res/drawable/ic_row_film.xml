@@ -1,0 +1,12 @@
+<!-- Figma frame 10 icon, exported from "RE6 Recomp \u2014 Neon Biohazard UI".
+     One 36x36 path; fill is a neutral white placeholder \u2014 the colour comes
+     from the runtime tint in SettingsMenu (never hardcode a colour here). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="36"
+    android:viewportHeight="36">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M 3.4286 3.4286 H 6 V 1.3714 C 6 0.6171 6.6171 0 7.3714 0 H 14.9143 C 15.6686 0 16.2857 0.6171 16.2857 1.3714 V 3.4286 H 18.8571 C 19.5391 3.4286 20.1932 3.6995 20.6754 4.1817 C 21.1577 4.664 21.4286 5.318 21.4286 6 V 6.8571 H 35.1429 V 32.5714 H 21.4286 V 33.4286 C 21.4286 34.1106 21.1577 34.7646 20.6754 35.2468 C 20.1932 35.7291 19.5391 36 18.8571 36 H 3.4286 C 2.7466 36 2.0925 35.7291 1.6103 35.2468 C 1.1281 34.7646 0.8571 34.1106 0.8571 33.4286 V 6 C 0.8571 5.318 1.1281 4.664 1.6103 4.1817 C 2.0925 3.6995 2.7466 3.4286 3.4286 3.4286 Z M 28.2857 10.2857 V 13.7143 H 31.7143 V 10.2857 H 28.2857 Z M 21.4286 10.2857 V 13.7143 H 24.8571 V 10.2857 H 21.4286 Z M 14.5714 10.2857 V 13.7143 H 18 V 10.2857 H 14.5714 Z M 21.4286 25.7143 V 29.1429 H 24.8571 V 25.7143 H 21.4286 Z M 28.2857 25.7143 V 29.1429 H 31.7143 V 25.7143 H 28.2857 Z M 14.5714 25.7143 V 29.1429 H 18 V 25.7143 H 14.5714 Z"/>
+</vector>
