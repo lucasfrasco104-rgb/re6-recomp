@@ -573,7 +573,7 @@ final class SettingsMenu {
             restoreLowEndPrev();
             // Turning the preset off leaves the player's own resolution and frame rate back:
             // that is the Original profile, so the marker says so too (2026-12-06: before this
-            // it stayed "torradeira"/"mali" and the Optimization page kept showing that card as
+            // it stayed "torradeira" and the Optimization page kept showing that card as
             // active after the preset was off). applyOptProfile(0) sets it again at the end.
             ini.set("opt_profile", "original");
         } else {
@@ -588,10 +588,10 @@ final class SettingsMenu {
     }
 
     // ---- Optimization (the approved screen: profiles, dynamic resolution, brightness) ----
-    // Perfil: Original / Equilibrado Mali (30 FPS) / Equilibrado 540p / Torradeira (360p). All four profiles run
+    // Perfil: Original / Equilibrado 540p / Torradeira (360p). All three profiles run
     // the same optimization bundle (applyBundle) and differ only in resolution, frame-rate cap
     // and Torradeira's visual cuts — so no mode is left behind and switching profiles never
-    // leaves a stale key. FPS: locked at 30 on a Mali-G57 for Mali, 540p and Torradeira, the player's
+    // leaves a stale key. FPS: locked at 30 on a Mali-G57 for 540p and Torradeira, the player's
     // cap for Original. Resolução dinâmica: the governor (runtime/src/nnsdk/nvn/window.cpp,
     // dynres_re6). 540p is the middle step between Torradeira 360p and 720p, with fast textures off.
     // Laid out like the approved Figma frame 05 (2026-12-05): big OTIMIZAÇÃO stencil title with the
@@ -609,22 +609,15 @@ final class SettingsMenu {
         optHeader(tr("Performance profile", "性能配置").toUpperCase());
         int current = optProfile();
         profileCard(R.drawable.ic_rail_image, tr("Original", "原始"),
-                tr("1080P • 60 FPS • HIGH", "1080P • 60 帧 • 高"),
-                tr("Native rendering • No FPS limit • Higher battery use", "原生渲染 • 不限帧率 • 耗电更多"),
+                tr("YOUR SETTINGS • OPTIMIZED", "你的设置 • 已优化"),
+                tr("Your settings back, with the optimizations on", "恢复你的设置，并开启优化"),
                 current == 0, () -> {
                     applyOptProfile(0);
                     build();
                 });
-        profileCard(R.drawable.ic_rail_gamepad, tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）"),
-                tr("540P • 30 FPS • BALANCED", "540P • 30 帧 • 均衡"),
-                tr("Ideal balance • Stable 30 FPS • Tuned for Mali GPUs", "理想均衡 • 30 帧稳定 • 针对 Mali GPU 优化"),
-                current == 1, () -> {
-                    applyOptProfile(1);
-                    build();
-                });
         profileCard(R.drawable.ic_rail_monitor, tr("Equilibrado 540p", "均衡 540p"),
                 tr("540P • 30 FPS • MEDIUM", "540P • 30 帧 • 中"),
-                tr("Middle ground 360p–720p • 30 FPS • Fast textures off", "360p–720p 折中 • 30 帧 • 快速纹理关闭"),
+                tr("540p • 30 FPS • No shadows • Fast textures off", "540p • 30 帧 • 无阴影 • 快速纹理关闭"),
                 current == 3, () -> {
                     applyOptProfile(3);
                     build();
@@ -752,14 +745,14 @@ final class SettingsMenu {
         list.addView(rule(EDGE, 1));
     }
 
-    // The port's version (AndroidManifest's versionName, 0.3.3): the Figma frames show v1.3.7 / V0.9,
+    // The port's version (AndroidManifest's versionName, 0.3.4): the Figma frames show v1.3.7 / V0.9,
     // which are not real versions — the real one is shown instead.
     private String appVersion() {
         try {
             String v = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
-            return v != null ? v : "0.3.3";
+            return v != null ? v : "0.3.4";
         } catch (Exception e) {
-            return "0.3.3";
+            return "0.3.4";
         }
     }
 
@@ -1016,18 +1009,15 @@ final class SettingsMenu {
     // with the opt_profile marker written by applyOptProfile on top (old inis without the marker fall
     // back to the switch inference below). Since 2026-12-05 the profiles share one optimization bundle
     // and differ only in resolution, frame-rate cap and Torradeira's visual cuts, so the inference is:
-    // Torradeira is the low-end preset on (360p); Mali is the 540p preset with the 30 fps lock, the
-    // bundle on and no visual cuts; anything else reads as Original.
+    // Torradeira is the low-end preset on (360p); Equilibrado is the 540p preset with the 30 fps lock,
+    // shadows off and the bundle on; anything else reads as Original.
     private int optProfile() {
         String profile = ini.get("opt_profile");
-        if ("mali".equals(profile)) return 1;
+        if ("mali".equals(profile)) return 3;  // legacy marker: migrated to 540p by applyMaliDefaults
         if ("torradeira".equals(profile)) return 2;
         if ("original".equals(profile)) return 0;
         if ("540p".equals(profile)) return 3;
         if (lowEnd() == 2) return 2;
-        if (lowEnd() == 1 && has("fps_30") && !has("fast_textures") && !has("no_shadows")
-                && has("dynres_re6") && has("gpu_unswizzle") && has("vertex_cache_128")
-                && !has("single_thread_pipelines")) return 1;
         if (lowEnd() == 1 && has("resolution_540") && has("fps_30") && has("no_shadows")
                 && !has("fast_textures") && has("dynres_re6")) return 3;
         return 0;
@@ -1039,11 +1029,10 @@ final class SettingsMenu {
     // Only three things differ between profiles, and they are what defines the mode:
     //   Original (v == 0): the player's own resolution and frame rate back (setLowEnd(0)
     //     restores them), shadows back on — the visual cuts belong to Torradeira.
-    //   Equilibrado Mali (v == 1): 540p, 30 fps locked, no visual cuts. It no longer forces
-    //     360p over an explicit 540p pick (Eai, 2026-12-05: he picked 540p + Mali and the
-    //     game still booted 360p, because setLowEnd(2) here forced resolution_360).
     //   Torradeira (v == 2): 360p, 30 fps locked, no shadows, fast textures, brightness 20.
     //   Equilibrado 540p (v == 3): 540p, 30 fps locked, no shadows, fast textures off.
+    //   (v == 1 was Equilibrado Mali — 540p, 30 fps, shadows ON — removed in 0.3.4: it differed
+    //   from 540p only in shadows. Installs that had it are migrated to 540p by applyMaliDefaults.)
     // The Dynamic resolution switch on this page still turns the governor off by hand; the
     // other bundle switches stay on unless the player turns them off by hand too.
     private void applyOptProfile(int v) {
@@ -1059,16 +1048,6 @@ final class SettingsMenu {
             // was already cleared by the row), so put back the cuts here — resolution and frame
             // rate stay the ones the player picked, only the cuts are restored.
             if (was == 0 && "torradeira".equals(wasProfile)) restoreLowEndCuts();
-        } else if (v == 1) {
-            saveLowEndPrev();
-            ini.set("low_end", "1");
-            choose(RESOLUTIONS, "resolution_540");
-            choose(FPS_CAPS, "fps_30");
-            put("no_shadows", false);
-            put("fast_textures", false);
-            // Leaving Torradeira (brightness 20) for Mali puts back the brightness you had.
-            if (was == 2 || "torradeira".equals(wasProfile))
-                ini.set("color_brightness", ini.get("low_end_prev_bright"));
         } else if (v == 3) {
             // Equilibrado 540p: the middle step between Torradeira 360p and 720p — 540p, 30 fps
             // locked, no shadows, fast textures off (accuracy over speed), the bundle on.
@@ -1087,7 +1066,7 @@ final class SettingsMenu {
             choose(FPS_CAPS, "fps_30");  // (30 locked, even when the cap was above 30)
         }
         applyBundle();
-        ini.set("opt_profile", v == 1 ? "mali" : v == 2 ? "torradeira" : v == 3 ? "540p" : "original");
+        ini.set("opt_profile", v == 2 ? "torradeira" : v == 3 ? "540p" : "original");
     }
 
     private String pipelineCacheSize() {

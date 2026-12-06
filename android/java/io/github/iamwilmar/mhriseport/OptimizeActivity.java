@@ -26,22 +26,17 @@ import java.util.function.Supplier;
 
 // The optimization screen, between the start screen (game and data folders chosen) and the game. Small on purpose: only what
 // the logs of this device (a Mali-G57 MC2) showed to matter.
-//   - "Original": the settings this device ran best with (resolution 360 is the settings menu's own): no shadows, fast textures,
-//     no GPU read-back copies, 30 fps (60 fps was promised here before 2026-12-05, but the log shows 25 fps average, GPU
-//     ~35 ms/frame — 60 fps needs 16.6 ms, so it is not offered any more), and everything else of the optimization
-//     experiments back to the defaults (textures as ASTC froze the game for seconds when a new area loaded; a CPU clock
-//     boost made the phone overheat and fall to 4-7 fps; "quality" without the read-back shortcut glitched the textures).
-//   - "Equilibrado Mali (30 FPS)" (recommended on a Mali-G57): Original plus the dynamic resolution governor
-//     (dynres_re6: the load steps down to 0.75x/0.50x when the frame rate stays low), GPU texture unswizzle, a
-//     128 MB vertex cache, and pipeline warm-up back on (single-thread
-//     pipelines off — that switch was on in the log's mhr.ini and it disables warm-up and async pipelines entirely).
-//     The resolution is the Toaster's 360p (low_end = 2, like the settings menu's Toaster switch).
+//   - "Original": the player's own resolution and frame rate back (from the low_end_prev_* snapshot taken before any
+//     profile was applied), shadows back on, the optimization bundle on top. It is NOT 1080p/60fps and NOT untouched:
+//     the card used to promise that and lied (0.3.4). 60 fps was promised here before 2026-12-05, but the log shows
+//     25 fps average, GPU ~35 ms/frame — 60 fps needs 16.6 ms, so it is not offered any more.
+//   - "Equilibrado 540p": the middle step between Toaster 360p and 720p — 540p, 30 fps, shadows off, fast textures off
+//     (accuracy over speed: fewer of the big blood patches, magnified particles and one-frame-late textures), the
+//     dynamic resolution governor, and the same optimization bundle as every profile. The old "Equilibrado Mali" card
+//     was the same except shadows on; removed in 0.3.4 — installs that had it are migrated to this one.
 //   - "Torradeira (360p)": the plain low-end preset — 360p, no shadows, fast textures, 30 fps —
 //     and, since 2026-12-05, also the optimization bundle on (dynamic resolution, GPU unswizzle,
-//     128 MB vertex cache, upload budget, warm-up): before this it left them all off. Equilibrado
-//     Mali is the same, plus single-thread pipelines off so warm-up can run.
-//   - "Equilibrado 540p": the middle step between Toaster 360p and 720p, with fast textures off (accuracy over speed:
-//     fewer of the big blood patches, magnified particles and one-frame-late textures) and the same 30 fps governor.
+//     128 MB vertex cache, upload budget, warm-up): before this it left them all off.
 //   - Shadows on / off: drawing them doubles the draw calls and costs both the GPU and the CPU (15-22 fps here).
 //   - FPS mode 30 / 60: 60 is hidden on a known Mali GPU — it cannot sustain it — and the dynamic resolution
 //     governor steps the load down live instead.
@@ -101,7 +96,7 @@ public final class OptimizeActivity extends Activity {
         maliGpu = gpu.known && gpu.vendor == 0x13B5;
         // The optimization bundle on by default (2026-12-05): an old mhr.ini doesn't name the new
         // switches, and absent means off — so the player ran with them off. One-time migration (see
-        // Ini.applyMaliDefaults); on a known Mali GPU it also applies the Equilibrado Mali profile
+        // Ini.applyMaliDefaults); on a known Mali GPU it also applies the Equilibrado 540p profile
         // itself when no profile was ever chosen. Before the hide check, so it runs even when this
         // screen is hidden and the game starts straight away.
         Ini.applyMaliDefaults(data, maliGpu);
@@ -267,22 +262,15 @@ public final class OptimizeActivity extends Activity {
             String currentProfile = new Ini(data).get("opt_profile");
             heading(right, tr("PERFORMANCE PROFILE", "性能配置", "PERFIL DE PERFORMANCE"));
             profileCard(right, R.drawable.ic_rail_image, tr("Original", "原始", "Original"),
-                    tr("1080P • 60 FPS • HIGH", "1080P • 60 帧 • 高", "1080P • 60 FPS • ALTO"),
-                    tr("Maximum quality. Higher battery and memory use.", "画质最高。耗电和内存占用更高。", "Qualidade máxima. Maior uso de bateria e memória."),
+                    tr("YOUR SETTINGS • OPTIMIZED", "你的设置 • 已优化", "SUAS CONFIGURAÇÕES • OTIMIZADO"),
+                    tr("Your resolution and frame rate back, with the optimizations on.", "恢复你的分辨率和帧率，并开启优化。", "Suas resolução e FPS de volta, com as otimizações ligadas."),
                     "original".equals(currentProfile), v -> {
                         rebuildAfterWork = true;
                         work(() -> doneMessage, this::original);
                     });
-            profileCard(right, R.drawable.ic_rail_gamepad, tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）", "Equilibrado Mali (30 FPS)"),
-                    tr("540P • 30 FPS • BALANCED", "540P • 30 帧 • 均衡", "540P • 30 FPS • EQUILIBRADO"),
-                    tr("Tuned for Mali GPUs • Stable 30 FPS", "针对 Mali GPU 优化 • 30 帧稳定", "Otimizado para GPU Mali • 30 FPS estável"),
-                    "mali".equals(currentProfile), v -> {
-                        rebuildAfterWork = true;
-                        work(() -> doneMessage, this::mali);
-                    });
             profileCard(right, R.drawable.ic_rail_monitor, tr("Equilibrado 540p", "均衡 540p", "Equilibrado 540p"),
                     tr("540P • 30 FPS • MEDIUM", "540P • 30 帧 • 中", "540P • 30 FPS • MÉDIO"),
-                    tr("Middle ground 360p–720p, no fast textures", "360p–720p 折中，不用快速纹理", "Meio-termo 360p–720p, sem texturas rápidas"),
+                    tr("540p, 30 FPS, no shadows — the balance of quality and performance.", "540p、30 帧、无阴影——画质与性能的平衡。", "540p, 30 FPS, sem sombras — o equilíbrio entre qualidade e desempenho."),
                     "540p".equals(currentProfile), v -> {
                         rebuildAfterWork = true;
                         work(() -> doneMessage, this::balanced540);
@@ -387,14 +375,14 @@ public final class OptimizeActivity extends Activity {
         return (pct >= 0 ? pct + "%   " : "") + time;
     }
 
-    // The port's version (AndroidManifest's versionName, 0.3.3): the Figma frame shows V0.9,
+    // The port's version (AndroidManifest's versionName, 0.3.4): the Figma frame shows V0.9,
     // which is not a real version — the real one is shown instead.
     private String appVersion() {
         try {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return v != null ? v : "0.3.3";
+            return v != null ? v : "0.3.4";
         } catch (Exception e) {
-            return "0.3.3";
+            return "0.3.4";
         }
     }
 
@@ -609,35 +597,6 @@ public final class OptimizeActivity extends Activity {
         Ini.normalizeFpsCap(ini);
         Ini.applyBundle(ini);
         doneMessage = tr("Original settings restored.", "已恢复原始设置。", "Configurações originais restauradas.");
-    }
-
-    // The profile for a Mali-G57: 540p, 30 fps (60 is not sustainable: 25 fps average, GPU ~35 ms/frame),
-    // the dynamic FPS governor, GPU texture unswizzle, a 128 MB vertex cache, and pipeline warm-up back
-    // on (single-thread pipelines off — it was on in the log's mhr.ini and it disables warm-up and async
-    // pipelines entirely). The same bundle every profile runs (Ini.applyBundle), and no low-end visual
-    // cuts — those belong to Torradeira. It no longer forces the Toaster's 360p over an explicit 540p
-    // pick (Eai, 2026-12-05). If a pipeline build crashes the driver with warm-up back on, the skip
-    // list in Settings > Performance can turn single-thread pipelines back on.
-    private void mali() {
-        Ini ini = new Ini(data);
-        String wasProfile = ini.get("opt_profile");
-        ini.set("opt_profile", "mali");
-        String wasLowEnd = ini.get("low_end");
-        saveLowEndPrev(ini, "torradeira".equals(wasProfile));
-        ini.set("low_end", "1");
-        ini.setOn("resolution_1080", false);
-        ini.setOn("resolution_900", false);
-        ini.setOn("resolution_540", true);
-        ini.setOn("resolution_360", false);
-        ini.setOn("no_shadows", false);
-        Ini.applyFpsCap(ini, "fps_30");
-        ini.setOn("fast_textures", false);
-        Ini.applyBundle(ini);
-        if ("2".equals(wasLowEnd) || "torradeira".equals(wasProfile))
-            ini.set("color_brightness", ini.get("low_end_prev_bright"));
-        doneMessage = tr("Mali settings restored: 540p, 30 fps, dynamic resolution, GPU unswizzle, 128 MB vertex cache, warm-up back on.",
-                "已恢复 Mali 设置：540p、30 帧、动态分辨率、GPU 解包、128 MB 顶点缓存，并重新开启预热。",
-                "Configurações Mali restauradas: 540p, 30 FPS, resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, pré-aquecimento de volta.");
     }
 
     // The plain low-end preset (the settings menu's Toaster switch, and the approved screen's Torradeira

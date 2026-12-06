@@ -41,5 +41,5 @@ jobs:
         with:
           tag_name: build-${{ github.run_number }}
           name: "Versão #${{ github.run_number }}"
-          files: "build/RE6-Recomp-v0.3.3.apk" # Um só APK, com o nome da versão
+          files: "build/RE6-Recomp-v0.3.4.apk" # Um só APK, com o nome da versão
           
