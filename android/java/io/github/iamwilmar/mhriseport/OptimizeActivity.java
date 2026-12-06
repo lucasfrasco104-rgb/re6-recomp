@@ -305,28 +305,27 @@ public final class OptimizeActivity extends Activity {
             int skipped = countLines(new File(data, "pipeline_skip.txt"));
             Ini ini = new Ini(data);
             // The profile, from the opt_profile marker when there is one (applyOptProfile / the
-            // profile buttons write it): since 2026-12-05 Torradeira and Mali both run with the
-            // bundle on, so the switches alone can no longer tell them apart. Old inis without the
-            // marker fall back to the switch inference below.
+            // profile buttons write it). Old inis without the marker fall back to the switch
+            // inference below — the profiles share one bundle now and differ only in resolution,
+            // frame-rate cap and Torradeira's visual cuts, so: Torradeira is low-end 2 + 360p;
+            // Mali is low-end 1 + 540p + 30 fps + the bundle and no visual cuts; balanced 540p
+            // is 540p + 30 fps with no shadows and fast textures off; anything else is Original.
             String profile = ini.get("opt_profile");
             boolean mali = "mali".equals(profile);
             boolean torradeira = "torradeira".equals(profile);
             boolean balanced = "540p".equals(profile);
             boolean original = "original".equals(profile);
             if (profile == null) {
-                mali = ini.on("no_shadows") && !ini.on("60fps") && ini.on("fps_30") && ini.on("fast_textures")
-                        && ini.on("no_readback_copies") && ini.on("dynres_re6") && ini.on("gpu_unswizzle")
-                        && ini.on("vertex_cache_128") && !ini.on("single_thread_pipelines")
-                        && "2".equals(ini.get("low_end"));
-                // Torradeira now also runs with the bundle on (2026-12-05), so it is low-end 2 + 360p
-                // that is not Mali; Original is the bundle without the low-end preset, dynres included.
+                mali = "1".equals(ini.get("low_end")) && ini.on("resolution_540") && !ini.on("resolution_360")
+                        && ini.on("fps_30") && !ini.on("fast_textures") && !ini.on("no_shadows")
+                        && ini.on("dynres_re6") && ini.on("gpu_unswizzle") && ini.on("vertex_cache_128")
+                        && !ini.on("single_thread_pipelines");
                 torradeira = "2".equals(ini.get("low_end")) && ini.on("resolution_360") && !mali;
                 balanced = ini.on("resolution_540") && !ini.on("resolution_360") && ini.on("no_shadows")
                         && !ini.on("60fps") && ini.on("fps_30") && !ini.on("fast_textures") && ini.on("dynres_re6");
-                original = ini.on("no_shadows") && !ini.on("60fps") && ini.on("fps_30") && ini.on("fast_textures")
-                        && ini.on("no_readback_copies") && !ini.on("bc_astc") && !ini.on("no_af")
-                        && !ini.on("no_motion_blur") && !ini.on("no_lens_flare") && !ini.on("adpf_boost") && !ini.on("no_fsr")
-                        && !ini.on("no_async_shaders") && !ini.on("async_present");
+                original = ini.get("low_end") == null && ini.on("dynres_re6") && ini.on("gpu_unswizzle")
+                        && ini.on("vertex_cache_128") && ini.on("upload_budget") && ini.on("warmup_on_load")
+                        && !ini.on("single_thread_pipelines");
             }
             SpannableStringBuilder b = new SpannableStringBuilder();
             append(b, tr("Profile: ", "配置：", "Perfil: ") + (mali ? tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）", "Equilibrado Mali (30 FPS)")
@@ -387,83 +386,63 @@ public final class OptimizeActivity extends Activity {
 
     // The settings this device ran best with, and every switch the optimization experiments touched back to its default.
     // 2026-12-05: 60 fps is no longer part of it — the log shows 25 fps average and GPU ~35 ms/frame, so the
-    // 60 fps mode only made the frame pacing worse; 30 fps it is. And the optimization bundle is on by
-    // default now (Eai: "ative tudo isso") — dynres, GPU unswizzle, 128 MB vertex cache, upload budget,
-    // warm-up — so Original no longer leaves them off; the Dynamic FPS button on this screen still
-    // turns the governor off by hand.
+    // 60 fps mode only made the frame pacing worse; 30 fps it is. And the optimization bundle is the same
+    // one every profile runs (Ini.applyBundle) — Original is the player's own resolution and frame rate
+    // back (restoreLowEndPrev), shadows back on (the visual cuts belong to Torradeira), the bundle on top.
     private void original() {
         Ini ini = new Ini(data);
+        String wasProfile = ini.get("opt_profile");
+        boolean wasLowEnd = ini.get("low_end") != null;
         ini.set("opt_profile", "original");
-        ini.setOn("no_shadows", true);
-        ini.setOn("60fps", false);
-        ini.setOn("fps_30", true);
-        ini.setOn("fast_textures", true);
-        ini.setOn("no_readback_copies", true);
-        ini.setOn("dynres_re6", true);
-        ini.setOn("gpu_unswizzle", true);
-        ini.setOn("vertex_cache_128", true);
-        ini.setOn("upload_budget", true);
-        ini.setOn("warmup_on_load", true);
-        ini.setOn("bc_astc", false);
-        ini.setOn("no_af", false);
-        ini.setOn("no_motion_blur", false);
-        ini.setOn("no_lens_flare", false);
-        ini.setOn("adpf_boost", false);
-        ini.setOn("no_fsr", false);
-        ini.setOn("no_async_shaders", false);
-        ini.setOn("async_present", false);
-        doneMessage = tr("Original settings restored: 30 fps.", "已恢复原始设置：30 帧。", "Configurações originais restauradas: 30 FPS.");
+        restoreLowEndPrev(ini);
+        ini.setOn("no_shadows", false);
+        // Torradeira -> base-resolution row -> Original: low_end was already cleared by the
+        // row, so restoreLowEndPrev was a no-op — put back the cuts here, keeping the
+        // resolution and frame rate the player picked (see SettingsMenu.applyOptProfile).
+        if (!wasLowEnd && "torradeira".equals(wasProfile)) restoreLowEndCuts(ini);
+        Ini.applyBundle(ini);
+        doneMessage = tr("Original settings restored.", "已恢复原始设置。", "Configurações originais restauradas.");
     }
 
-    // The profile for a Mali-G57: 30 fps (60 is not sustainable: 25 fps average, GPU ~35 ms/frame), the dynamic
-    // FPS governor, GPU texture unswizzle, a 128 MB vertex cache, and pipeline warm-up back on (single-thread
-    // pipelines off — it was on in the log's mhr.ini and it disables warm-up and async pipelines entirely).
-    // The resolution is the Toaster's 360p (low_end = 2, like the settings menu's Toaster switch) — this profile
-    // is the approved "Equilibrado Mali (30 FPS)". If a pipeline build crashes the driver with warm-up back on,
-    // the skip list in Settings > Performance can turn single-thread pipelines back on.
+    // The profile for a Mali-G57: 540p, 30 fps (60 is not sustainable: 25 fps average, GPU ~35 ms/frame),
+    // the dynamic FPS governor, GPU texture unswizzle, a 128 MB vertex cache, and pipeline warm-up back
+    // on (single-thread pipelines off — it was on in the log's mhr.ini and it disables warm-up and async
+    // pipelines entirely). The same bundle every profile runs (Ini.applyBundle), and no low-end visual
+    // cuts — those belong to Torradeira. It no longer forces the Toaster's 360p over an explicit 540p
+    // pick (Eai, 2026-12-05). If a pipeline build crashes the driver with warm-up back on, the skip
+    // list in Settings > Performance can turn single-thread pipelines back on.
     private void mali() {
         Ini ini = new Ini(data);
+        String wasProfile = ini.get("opt_profile");
         ini.set("opt_profile", "mali");
-        saveLowEndPrev(ini);
-        ini.set("low_end", "2");
+        String wasLowEnd = ini.get("low_end");
+        saveLowEndPrev(ini, "torradeira".equals(wasProfile));
+        ini.set("low_end", "1");
         ini.setOn("resolution_1080", false);
         ini.setOn("resolution_900", false);
-        ini.setOn("resolution_540", false);
-        ini.setOn("resolution_360", true);
-        ini.setOn("no_shadows", true);
+        ini.setOn("resolution_540", true);
+        ini.setOn("resolution_360", false);
+        ini.setOn("no_shadows", false);
         ini.setOn("60fps", false);
         ini.setOn("fps_30", true);
-        ini.setOn("fast_textures", true);
-        ini.setOn("no_readback_copies", true);
-        ini.setOn("dynres_re6", true);
-        ini.setOn("gpu_unswizzle", true);
-        ini.setOn("vertex_cache_128", true);
-        ini.setOn("upload_budget", true);
-        ini.setOn("warmup_on_load", true);
-        ini.setOn("single_thread_pipelines", false);
-        ini.setOn("bc_astc", false);
-        ini.setOn("no_af", false);
-        ini.setOn("no_motion_blur", false);
-        ini.setOn("no_lens_flare", false);
-        ini.setOn("adpf_boost", false);
-        ini.setOn("no_fsr", false);
-        ini.setOn("no_async_shaders", false);
-        ini.setOn("async_present", false);
-        toasterBrightness(ini);
-        doneMessage = tr("Mali settings restored: 30 fps, dynamic resolution, GPU unswizzle, 128 MB vertex cache, warm-up back on.",
-                "已恢复 Mali 设置：30 帧、动态分辨率、GPU 解包、128 MB 顶点缓存，并重新开启预热。",
-                "Configurações Mali restauradas: 30 FPS, resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, pré-aquecimento de volta.");
+        ini.setOn("fast_textures", false);
+        Ini.applyBundle(ini);
+        if ("2".equals(wasLowEnd) || "torradeira".equals(wasProfile))
+            ini.set("color_brightness", ini.get("low_end_prev_bright"));
+        doneMessage = tr("Mali settings restored: 540p, 30 fps, dynamic resolution, GPU unswizzle, 128 MB vertex cache, warm-up back on.",
+                "已恢复 Mali 设置：540p、30 帧、动态分辨率、GPU 解包、128 MB 顶点缓存，并重新开启预热。",
+                "Configurações Mali restauradas: 540p, 30 FPS, resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, pré-aquecimento de volta.");
     }
 
     // The plain low-end preset (the settings menu's Toaster switch, and the approved screen's Torradeira
-    // profile): 360p, no shadows, fast textures, 30 fps — and, since 2026-12-05, also the optimization
-    // bundle on (dynamic resolution, GPU unswizzle, 128 MB vertex cache, upload budget, warm-up): before
-    // this it left them all off, and the player ran with none of them. What still sets Equilibrado
-    // Mali apart is single_thread_pipelines off, so warm-up can run.
+    // profile): 360p, no shadows, fast textures, 30 fps — and the same optimization bundle every profile
+    // runs (Ini.applyBundle), single-thread pipelines off included, so warm-up actually runs on the low
+    // mode too (before this, Torradeira left single-thread pipelines on, and warm-up was a no-op).
     private void torradeira() {
         Ini ini = new Ini(data);
+        String wasProfile = ini.get("opt_profile");
         ini.set("opt_profile", "torradeira");
-        saveLowEndPrev(ini);
+        saveLowEndPrev(ini, "torradeira".equals(wasProfile));
         ini.set("low_end", "2");
         ini.setOn("resolution_1080", false);
         ini.setOn("resolution_900", false);
@@ -473,12 +452,7 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("60fps", false);
         ini.setOn("fps_30", true);
         ini.setOn("fast_textures", true);
-        ini.setOn("no_readback_copies", true);
-        ini.setOn("dynres_re6", true);
-        ini.setOn("gpu_unswizzle", true);
-        ini.setOn("vertex_cache_128", true);
-        ini.setOn("upload_budget", true);
-        ini.setOn("warmup_on_load", true);
+        Ini.applyBundle(ini);
         toasterBrightness(ini);
         doneMessage = tr("Torradeira restored: 360p, no shadows, fast textures, 30 fps.",
                 "已恢复极低设置：360p、无阴影、快速纹理、30 帧。",
@@ -486,8 +460,11 @@ public final class OptimizeActivity extends Activity {
     }
 
     // Save what Toaster is about to replace, so the menu's Low-end mode can put it back (SettingsMenu.setLowEnd).
-    // Nothing to save when the low-end preset is already on.
-    private void saveLowEndPrev(Ini ini) {
+    // Nothing to save when the low-end preset is already on. fromTorradeira: the base-resolution
+    // row cleared low_end without restoring the cuts, so the saved fast-textures/brightness are
+    // still the pre-Torradeira values and must survive — only resolution and frame rate are
+    // re-saved from the current (row-picked) state (see SettingsMenu.saveLowEndPrev).
+    private void saveLowEndPrev(Ini ini, boolean fromTorradeira) {
         if (ini.get("low_end") != null) return;
         String res = null, fps = null;
         for (String r : new String[] {"resolution_1080", "resolution_900", "resolution_540", "resolution_360"})
@@ -502,8 +479,30 @@ public final class OptimizeActivity extends Activity {
             }
         ini.set("low_end_prev_res", res);
         ini.set("low_end_prev_fps", fps);
-        ini.set("low_end_prev_fast", ini.on("fast_textures") ? "1" : "0");
-        ini.set("low_end_prev_bright", ini.get("color_brightness"));
+        if (!fromTorradeira) {
+            ini.set("low_end_prev_fast", ini.on("fast_textures") ? "1" : "0");
+            ini.set("low_end_prev_bright", ini.get("color_brightness"));
+        }
+    }
+
+    // Put back what the low-end preset replaced (resolution, frame rate, fast textures, brightness),
+    // the same restore the settings menu's setLowEnd(0) does. Nothing to restore when nothing was saved.
+    private void restoreLowEndPrev(Ini ini) {
+        if (ini.get("low_end") == null) return;
+        String res = ini.get("low_end_prev_res"), fps = ini.get("low_end_prev_fps");
+        for (String r : new String[] {"resolution_1080", "resolution_900", "resolution_540", "resolution_360"})
+            ini.setOn(r, r.equals(res));
+        for (String f : new String[] {"fps_144", "fps_120", "fps_90", "60fps", "fps_45", "fps_40", "fps_30", "fps_25", "fps_20"})
+            ini.setOn(f, f.equals(fps));
+        restoreLowEndCuts(ini);
+        ini.set("low_end", null);
+    }
+
+    // Put back only the Torradeira visual cuts (fast textures, brightness) from before the
+    // low-end preset, without touching resolution or frame rate (see SettingsMenu).
+    private void restoreLowEndCuts(Ini ini) {
+        ini.setOn("fast_textures", "1".equals(ini.get("low_end_prev_fast")));
+        ini.set("color_brightness", ini.get("low_end_prev_bright"));
     }
 
     // The Toaster brightness: 20 when it was 0 (the dark 360p picture), untouched otherwise.
@@ -519,11 +518,12 @@ public final class OptimizeActivity extends Activity {
 
     // The middle step between Toaster 360p and 720p: 540p (low_end = 1), no shadows, 30 fps with the dynamic
     // governor, fast textures off (accuracy over speed: fewer of the big blood patches, magnified particles and
-    // one-frame-late textures), GPU unswizzle on.
+    // one-frame-late textures), GPU unswizzle on. Same bundle as every profile (Ini.applyBundle).
     private void balanced540() {
         Ini ini = new Ini(data);
+        String wasProfile = ini.get("opt_profile");
         ini.set("opt_profile", "540p");
-        saveLowEndPrev(ini);
+        saveLowEndPrev(ini, "torradeira".equals(wasProfile));
         ini.set("low_end", "1");
         ini.setOn("resolution_1080", false);
         ini.setOn("resolution_900", false);
@@ -533,13 +533,7 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("60fps", false);
         ini.setOn("fps_30", true);
         ini.setOn("fast_textures", false);
-        ini.setOn("no_readback_copies", true);
-        ini.setOn("dynres_re6", true);
-        ini.setOn("gpu_unswizzle", true);
-        ini.setOn("vertex_cache_128", true);
-        ini.setOn("upload_budget", true);
-        ini.setOn("warmup_on_load", true);
-        ini.setOn("single_thread_pipelines", false);
+        Ini.applyBundle(ini);
         doneMessage = tr("Equilibrado 540p restored: 540p, 30 fps, dynamic resolution, fast textures off.",
                 "已恢复均衡 540p：540p、30 帧、动态分辨率，关闭快速纹理。",
                 "Equilibrado 540p restaurado: 540p, 30 FPS, resolução dinâmica, texturas rápidas desligadas.");

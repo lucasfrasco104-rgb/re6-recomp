@@ -1,5 +1,5 @@
 {
-  "sha1": "c7de742e43ddffd328d277ce67a3da4a27805d2c",
+  "sha1": "2d23df27cc9f5fc2eeb285cba742d1645dcc0370",
   "menu": {
     "0": "Configurações",
     "1": "As alterações são salvas na hora · algumas exigem reiniciar (avisam quando for o caso) · mantenha o dedo pressionado num ponto vazio para ocultar ou mostrar os controles de toque",
@@ -53,7 +53,7 @@
     "49": "Ligado",
     "50": "Torradeira",
     "51": "Perfil",
-    "52": "Três conjuntos de configurações para este celular. Equilibrado Mali é o ideal para um Mali-G57: 30 FPS, resolução dinâmica, unswizzle de texturas na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento de pipelines de volta. Torradeira é o mesmo preset de baixo desempenho, agora também com resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento ligado (eles ficam ligados por padrão; o interruptor de resolução dinâmica abaixo desliga o governador). Original são as configurações que rodavam melhor antes, também com esse conjunto ligado — o que diferencia o Equilibrado Mali é o preset de baixo desempenho em 360p e a trava de 30 FPS.",
+    "52": "Três conjuntos de configurações para este celular. Os três usam o mesmo pacote de otimização — resolução dinâmica, unswizzle de texturas na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro, pré-aquecimento de pipelines e sem cópias de leitura — então nenhum modo fica para trás. Só mudam a resolução, o limite de quadros e os cortes visuais da Torradeira: o Equilibrado Mali é 540p a 30 FPS, a Torradeira é 360p a 30 FPS sem sombras, com texturas rápidas e brilho aumentado, e o Original é a resolução e a taxa de quadros que você tinha.",
     "53": "Original",
     "54": "Equilibrado Mali (30 FPS)",
     "55": "Torradeira (360p)",
