@@ -1870,6 +1870,9 @@ final class SettingsMenu {
                 tr("Every 10 seconds, where the port's CPU time goes (\"perfil\" lines in the log), without the rest of "
                         + "the detailed log. Turn it on, play a minute, and send the report.", "每 10 秒将 CPU 耗时分布写入日志的「perfil」行。开启后游玩一分钟再保存报告即可。"),
                 "perf_stats", false);
+        flag(tr("Vulkan validation layers", "Vulkan 验证层"),
+                tr("Runs the game's Vulkan calls through Khronos' validation layers and writes what they complain about to log.txt (\"[validação]\" lines). Much slower, and the layer only ships in a validation build: if the log says the layer isn't in the APK, install that build. Only for a bug report.", "通过 Khronos 验证层运行游戏的 Vulkan 调用，并将问题写入 log.txt（「[validação]」行）。速度会慢很多，且验证层只包含在验证构建中；如果日志提示 APK 中没有该层，请安装验证构建。仅用于提交问题报告。") + next,
+                "validation_layers", false);
         header(tr("Bug report", "问题报告"));
         note(tr("For testers: stand where the problem shows, tap Capture this frame, wait a few seconds, then Save the "
                 + "report and send the zip from your Download folder.", "在能看到问题的位置点「捕获当前帧」，稍等几秒，再保存报告。压缩包位于下载目录。") + (reportStatus != null ? "\n" + reportStatus : ""));

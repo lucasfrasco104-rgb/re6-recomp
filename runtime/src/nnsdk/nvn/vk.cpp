@@ -118,6 +118,18 @@ void driver_environment() {
     }
 }
 
+// Vulkan validation layers (Prompt 0): o que a camada reclama vai para o log como o resto (NVN_LOG -> log.txt).
+// Nada disto existe sem validation_layers (mhr.ini ou o ficheiro vazio <dados>/validation_layers); o messenger
+// morre com a instância (vk(), no reintento). VK_FALSE: a camada nunca veta uma chamada, só regista.
+VKAPI_ATTR VkBool32 VKAPI_CALL validation_callback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                                   VkDebugUtilsMessageTypeFlagsEXT types,
+                                                   const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
+    (void)severity;
+    (void)types;
+    NVN_LOG("[validação] %s\n", data->pMessage);
+    return VK_FALSE;
+}
+
 bool create(VkContext& c, bool system_driver) {
     driver_environment();
     if (!driver::load(system_driver)) return false;
@@ -139,15 +151,72 @@ bool create(VkContext& c, bool system_driver) {
         instance_ext.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
         instance_ext.push_back(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
     }
+    // Vulkan validation layers (Prompt 0): só quando pedidas (mhr.ini "validation_layers = 1" ou o ficheiro
+    // vazio <dados>/validation_layers, como os outros interruptores), nunca por defeito — a camada custa
+    // desempenho e não vai no caminho normal do jogo. A camada tem de estar no APK (build_apk.sh copia a do
+    // NDK para lib/arm64-v8a, onde o loader do Android a encontra); sem ela, regista-se e segue-se sem nada.
+    // As best practices também vão ligadas (VkValidationFeaturesEXT): são elas que dão os avisos específicos
+    // de Mali de que o prompt 2 precisa.
+    VkDebugUtilsMessengerCreateInfoEXT debug_info{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    VkValidationFeaturesEXT validation_features{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
+    const VkValidationFeatureEnableEXT validation_enables[] = {VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT};
+    bool validation = false;
+    if (nnsdk::ini::on("validation_layers")) {
+        uint32_t layer_count = 0;
+        vkEnumerateInstanceLayerProperties(&layer_count, nullptr);
+        std::vector<VkLayerProperties> layers(layer_count);
+        if (layer_count) vkEnumerateInstanceLayerProperties(&layer_count, layers.data());
+        for (const VkLayerProperties& l : layers)
+            if (strcmp(l.layerName, "VK_LAYER_KHRONOS_validation") == 0) validation = true;
+        if (validation) {
+            debug_info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                                         VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+            debug_info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                                     VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                                     VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+            debug_info.pfnUserCallback = validation_callback;
+            validation_features.enabledValidationFeatureCount = 1;
+            validation_features.pEnabledValidationFeatures = validation_enables;
+            debug_info.pNext = &validation_features;
+            instance_ext.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            NVN_LOG("validation layers: on (VK_LAYER_KHRONOS_validation, best practices on)\n");
+        } else {
+            NVN_LOG("validation layers: pedidas (validation_layers) mas VK_LAYER_KHRONOS_validation não está no APK; "
+                    "sem elas\n");
+        }
+    }
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = static_cast<uint32_t>(instance_ext.size());
     ici.ppEnabledExtensionNames = instance_ext.data();
+    if (validation) {
+        static const char* layer_name = "VK_LAYER_KHRONOS_validation";
+        ici.enabledLayerCount = 1;
+        ici.ppEnabledLayerNames = &layer_name;
+        ici.pNext = &debug_info;  // também as mensagens da criação da instância
+    }
     if (VkResult r = vkCreateInstance(&ici, nullptr, &c.instance); r != VK_SUCCESS) {
-        NVN_LOG("vkCreateInstance: %s\n", vk_result_name(r));
-        return false;
+        if (validation) {  // a camada estava lá mas não subiu: sem ela, antes que não arrancar
+            NVN_LOG("vkCreateInstance com validation layers: %s; sem elas\n", vk_result_name(r));
+            validation = false;
+            instance_ext.pop_back();  // VK_EXT_debug_utils, a última
+            ici.enabledLayerCount = 0;
+            ici.ppEnabledLayerNames = nullptr;
+            ici.pNext = nullptr;
+            ici.enabledExtensionCount = static_cast<uint32_t>(instance_ext.size());
+            r = vkCreateInstance(&ici, nullptr, &c.instance);
+        }
+        if (r != VK_SUCCESS) {
+            NVN_LOG("vkCreateInstance: %s\n", vk_result_name(r));
+            return false;
+        }
     }
     driver::load_instance(c.instance);
+    if (validation && vkCreateDebugUtilsMessengerEXT) {
+        if (vkCreateDebugUtilsMessengerEXT(c.instance, &debug_info, nullptr, &c.debug_messenger) != VK_SUCCESS)
+            NVN_LOG("validation layers: não deu para criar o messenger (as mensagens da criação da instância já "
+                    "foram registadas)\n");
+    }
 
     uint32_t count = 0;
     vkEnumeratePhysicalDevices(c.instance, &count, nullptr);
@@ -502,6 +571,8 @@ VkContext* vk() {
         if (!ok && driver::custom()) {  // con el driver del usuario no arrancó: el del sistema, en este mismo arranque
             driver::give_up("could not create the instance, GPU or device");
             if (context.device) vkDestroyDevice(context.device, nullptr);
+            if (context.debug_messenger && vkDestroyDebugUtilsMessengerEXT)
+                vkDestroyDebugUtilsMessengerEXT(context.instance, context.debug_messenger, nullptr);
             if (context.instance) vkDestroyInstance(context.instance, nullptr);
             context = VkContext{};
             ok = create(context, true);

@@ -8,6 +8,9 @@ namespace nvn {
 
 struct VkContext {
     VkInstance instance = VK_NULL_HANDLE;
+    // VkDebugUtilsMessengerEXT da validation layer (vk.cpp, só com validation_layers): as mensagens da camada
+    // vão para o log; morre junto com a instância.
+    VkDebugUtilsMessengerEXT debug_messenger = VK_NULL_HANDLE;
     VkPhysicalDevice gpu = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};

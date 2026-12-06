@@ -74,6 +74,11 @@ javac -Xlint:-options --release 11 -encoding UTF-8 -classpath "$JAR:$STAGE/mod-a
 CLASSES=(); while IFS= read -r -d '' f; do CLASSES+=("$f"); done < <(find "$STAGE/classes" -name '*.class' -print0)
 "$BT/d8" --release --min-api 30 --lib "$JAR" --output "$STAGE" "$STAGE/mod-archive.jar" "${CLASSES[@]}"
 cp "$BUILD/libnier.so" "$BUILD/libnnsdk.so" "$STAGE/lib/arm64-v8a/"
+# Vulkan validation layers (Prompt 0): the NDK ships libVkLayer_khronos_validation.so; it goes next to libnnsdk.so
+# (the Android Vulkan loader finds layers in the app's native library dir). Only copied when the NDK has it: a build
+# without the layer still works, and vk.cpp logs it at start-up instead of failing. Inert unless validation_layers is on.
+VALIDATION_SO="$NDK/sources/third_party/vulkan/src/build-android/jniLibs/arm64-v8a/libVkLayer_khronos_validation.so"
+if [ -f "$VALIDATION_SO" ]; then cp "$VALIDATION_SO" "$STAGE/lib/arm64-v8a/"; else echo "build_apk.sh: $VALIDATION_SO not found: no validation layers in this APK" >&2; fi
 # libadrenotools' hooks (a driver of the user's own, runtime/src/nnsdk/nvn/driver.h): they must be in nativeLibraryDir.
 find "$BUILD/adrenotools" -name 'lib*hook*.so' -exec cp {} "$STAGE/lib/arm64-v8a/" \;
 NOTICE_ARGS=()
