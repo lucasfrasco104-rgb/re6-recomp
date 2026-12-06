@@ -31,9 +31,17 @@
 #include "loader/crash.h"
 #include "loader/run.h"
 #include "nnsdk/host.h"
-#include "nnsdk/nvn/commands.h"
 #include "nnsdk/rutas.h"
 #include "nnsdk/ini.h"
+
+// (2026-12-06, fix do build #76) save_pipeline_cache_now() vive em nnsdk (driver_pipeline_cache.cpp)
+// e é declarada em nnsdk/nvn/commands.h — mas esse header puxa state.h → vk.h → volk.h, e este
+// arquivo compila na lib `nier`, que não tem o include do volk (só a `nnsdk` tem). Incluir commands.h
+// aqui quebrou o build #76 com 'volk.h file not found'. A função não usa nenhum tipo Vulkan na
+// assinatura, então uma declaração antecipada basta — sem acoplar o loader aos headers do NVN.
+namespace nvn {
+void save_pipeline_cache_now();
+}  // namespace nvn
 
 namespace {
 
