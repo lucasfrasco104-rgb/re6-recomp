@@ -1302,9 +1302,8 @@ final class SettingsMenu {
                     }
                 },
                 v -> ini.set("game_volume", v == 80 ? null : String.valueOf(v)));
-        note(tr("Saved in mhr.ini. The game does not apply this volume yet: the native side has no volume "
-                + "control to read it, so it waits for a native change.",
-                "已保存到 mhr.ini。游戏暂未使用此音量：原生侧没有可读取的音量控制，需等待原生支持。"));
+        note(tr("Saved in mhr.ini. Applied live in about 1 second, no restart needed.",
+                "已保存到 mhr.ini。约 1 秒内生效，无需重启。"));
     }
 
     // ---- GPU driver and frame generation (Drivers: the same files as the first-start screen, DriverActivity) ----------

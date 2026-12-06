@@ -1,5 +1,5 @@
 {
- "sha1": "125a561459d7eef41769361495fecb4ed748ed01",
+ "sha1": "f55bdda38fce011ac4eeb05e24688cb3901510ef",
  "menu": {
   "0": "As alterações são salvas na hora · algumas exigem reiniciar (avisam quando for o caso) · mantenha o dedo pressionado num ponto vazio para ocultar ou mostrar os controles de toque",
   "1": "Controles",
@@ -167,7 +167,7 @@
   "163": "Configurações de áudio",
   "164": "Volume do jogo",
   "165": "Música e efeitos",
-  "166": "Salvo em mhr.ini. O jogo ainda não aplica este volume: o lado nativo não tem controle de volume para lê-lo, então aguarda uma mudança nativa.",
+  "166": "Salvo em mhr.ini. Aplicado ao vivo em cerca de 1 segundo, sem precisar reiniciar.",
   "167": "O último driver não funcionou (",
   "168": "): o do sistema está em uso.",
   "169": "Driver",
