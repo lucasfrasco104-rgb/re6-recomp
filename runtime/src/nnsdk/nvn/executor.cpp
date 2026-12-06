@@ -2986,7 +2986,22 @@ bool Executor::init() {
 void Executor::wait_slot(InFlight& f) {
     if (!f.pending) return;
     auto t0 = std::chrono::steady_clock::now();
-    if (vkWaitForFences(vk()->device, 1, &f.fence, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST) crumb_report();
+    // (2026-12-06, Prompt 4) Antes: vkWaitForFences(..., UINT64_MAX) - se a GPU travar, o fio
+    // NvnSubmit fica aqui para sempre e o jogo congela na tela de carregamento sem deixar rastro
+    // (o watchdog so existe com verbose_log). Esperar em fatias de 5 s nao muda a semantica: a
+    // espera continua ate o fence sinalizar. Cada fatia vencida deixa uma linha no log e a primeira
+    // despeja as migalhas: um congelamento passa a ser diagnosticavel no log.txt.
+    VkResult wr = VK_TIMEOUT;
+    int slices = 0;
+    while (wr == VK_TIMEOUT) {
+        wr = vkWaitForFences(vk()->device, 1, &f.fence, VK_TRUE, 5'000'000'000ull);
+        if (wr == VK_TIMEOUT) {
+            NVN_LOG("esperando o fence do envio %llu: %d s sem sinalizar\n",
+                    static_cast<unsigned long long>(f.submit), ++slices * 5);
+            if (slices == 1) crumb_report("fence timeout");
+        }
+    }
+    if (wr == VK_ERROR_DEVICE_LOST) crumb_report();
     // Con migas: el último envío ya acabó y aun así una empezó y no acabó. El driver abortó ese trabajo sin perder el
     // dispositivo (la Mali-G615 de un Dimensity 8300: cada envío 700 ms, el vigilante de la GPU matando un trabajo colgado,
     // y la pantalla en negro). Mismo informe que con la GPU perdida, una vez.

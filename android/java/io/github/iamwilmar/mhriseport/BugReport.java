@@ -33,8 +33,9 @@ final class BugReport {
         }
     }
 
-    // Zips log.txt, the settings and the captured frame on a thread of its own; done gets the line to show the user,
-    // on that thread.
+    // Zips log.txt, crash.txt, last_exit.txt, the settings and the captured frame on a thread of its own;
+    // done gets the line to show the user, on that thread. (2026-12-06, Prompt 4: crash.txt nao ia
+    // no zip, e era o ficheiro que diz onde o processo morreu.)
     static void save(File folder, Consumer<String> done) {
         save(folder, false, done);
     }
@@ -44,7 +45,7 @@ final class BugReport {
             File out = new File(ZIP);
             String result;
             try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(out))) {
-                for (String name : new String[] {"log.txt", Ini.NAME, "game_settings.txt", "rutas.txt"})
+                for (String name : new String[] {"log.txt", "crash.txt", "last_exit.txt", Ini.NAME, "game_settings.txt", "rutas.txt"})
                     if (folder != null) add(zip, new File(folder, name), name);
                 File[] dumps = new File(DUMPS).listFiles();
                 if (dumps != null)

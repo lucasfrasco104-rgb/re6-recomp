@@ -525,6 +525,7 @@ size_t pack_nv12(const FrameLayout& l, const uint8_t* src, size_t src_size, uint
 
 void on_input(AMediaCodec*, void* user, int32_t index) {
     auto* d = static_cast<Impl*>(user);
+    if (!d) return;  // (Prompt 4) o guarda abaixo desreferencia d: sem userdata nao ha nada a guardar
     Impl::CallbackUse guard(d);
     if (!guard.ok) return;  // the decoder is being destroyed: its queues are gone
     {
@@ -539,8 +540,10 @@ void on_input(AMediaCodec*, void* user, int32_t index) {
 
 void on_output(AMediaCodec*, void* user, int32_t index, AMediaCodecBufferInfo* info) {
     auto* d = static_cast<Impl*>(user);
+    if (!d) return;  // (Prompt 4) o guarda abaixo desreferencia d: sem userdata nao ha nada a guardar
     Impl::CallbackUse guard(d);
     if (!guard.ok) return;
+    if (!info) return;  // (Prompt 4) o emplace abaixo desreferencia info
     {
         std::lock_guard lock(d->m);
         if (d->video && d->layout.width == 0 && d->codec) {  // PARCHE: sin on_format (Snapdragon 7+ Gen 2)
@@ -574,6 +577,7 @@ void on_output(AMediaCodec*, void* user, int32_t index, AMediaCodecBufferInfo* i
 
 void on_format(AMediaCodec*, void* user, AMediaFormat* format) {
     auto* d = static_cast<Impl*>(user);
+    if (!d) return;  // (Prompt 4) o guarda abaixo desreferencia d: sem userdata nao ha nada a guardar
     Impl::CallbackUse guard(d);
     if (!guard.ok) return;
     if (d->video && format) {
@@ -588,6 +592,7 @@ void on_format(AMediaCodec*, void* user, AMediaFormat* format) {
 
 void on_error(AMediaCodec*, void* user, media_status_t error, int32_t, const char* detail) {
     auto* d = static_cast<Impl*>(user);
+    if (!d) return;  // (Prompt 4) o guarda abaixo desreferencia d: sem userdata nao ha nada a guardar
     Impl::CallbackUse guard(d);
     if (!guard.ok) return;
     printf("[movie] decoder #%d: error de MediaCodec %d: %s\n", d->id, error, detail ? detail : "");
@@ -791,8 +796,15 @@ Status Decoder::Stop() {
     Impl::Use use(impl_);
     if (!use.ok) return kError;
     printf("[movie] decoder #%d: Stop (frames %d)\n", impl_->id, impl_->decoded);
+    // (2026-12-06, Prompt 4) O Stop() antigo marcava parado = (codec != nullptr): falso para o
+    // decoder por software (codec nulo, sw vivo), entao o flag mentia depois do Stop. Hoje nenhum
+    // consumidor do flag toca no caminho de software (o destrutor e o Configure so param o codec
+    // quando ele existe), entao nao e mais um crash - mas o flag passa a dizer a verdade, e o
+    // flush do FFmpeg aqui espelha o destrutor e o Flush(): nada decodificado fica pendurado
+    // depois do Stop para reaparecer no proximo Start sem Configure.
+    if (impl_->sw) movie_ff::sw_flush(impl_->sw);
     if (impl_->codec && !impl_->stopped) AMediaCodec_stop(impl_->codec);
-    impl_->stopped = impl_->codec != nullptr;  // (a stopped codec needs Configure again, which clears it)
+    impl_->stopped = true;  // (a stopped codec needs Configure again, which clears it)
     impl_->clear_queues();
     return kOk;
 }
