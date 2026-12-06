@@ -1,9 +1,9 @@
 #pragma once
-// Contador de FPS arriba a la izquierda, estilo "Neon Biohazard": el número grande en blanco hielo arriba
-// y, debajo, una fila de pastillas con el resto (DR, ms, 1 % low, CPU, GPU, RAM, HEAT y, si hace falta,
-// SHADERS o DEBUG), todo en un panel de cristal casi negro con las esquinas cortadas y el borde con degradado
-// del morado grafiti al cian hielo. Los colores están todos en el bloque THEME de hud.cpp. Compacto
-// (hud_compact en mhr.ini, o el cajón lateral) solo trae el FPS y las pastillas del frame. With any of the
+// Contador de FPS arriba, a la derecha del botón táctil L, estilo "Neon Biohazard": el número grande en
+// blanco hielo arriba y, debajo, las pastillas con el resto (DR, ms, 1 % low, CPU, GPU, RAM, HEAT y, si hace
+// falta, SHADERS o DEBUG) en filas con aire, todo en un panel de cristal casi negro con las esquinas cortadas
+// y el borde con degradado del morado grafiti al cian hielo. Los colores están todos en el bloque THEME de hud.cpp.
+// Compacto (hud_compact en mhr.ini, o el cajón lateral) solo trae el FPS y las pastillas del frame. With any of the
 // overlay's other lines off (no_hud_frametime, no_hud_cpu, no_hud_gpu, no_hud_ram, no_hud_shaders in mhr.ini;
 // live) the pill goes away; with all of them off it becomes just the number, in the same frame. Lo dibuja la
 // CPU en un buffer pequeño que se copia tal cual sobre la imagen del swapchain, después del escalado del

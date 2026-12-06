@@ -50,12 +50,26 @@ uint32_t find_memory(uint32_t bits, VkMemoryPropertyFlags props) {
     return UINT32_MAX;
 }
 
-constexpr uint32_t kW = 96, kH = 56;        // en píxeles del swapchain (1920x1080): solo el número, más grande que antes
-constexpr int32_t kX = 8, kY = 8;           // esquina superior izquierda
-// The overlay with its other lines: a box at most this big. The FPS is scale 5 (25 x 35 a digit) and the rest
-// rides in pills (name scale 1, value scale 2); all nine pills at once make at most 640 wide, 160 tall.
-constexpr uint32_t kStatsW = 640, kStatsH = 160;
-constexpr int kStatsPad = 10;
+constexpr uint32_t kW = 96, kH = 56;        // en píxeles del swapchain: solo el número, más grande que antes
+// Dónde va el HUD: arriba, a la derecha del botón táctil L, con aire por encima de la pestaña (kHudTop).
+// El botón L (Controls: centro a 0,17 del ancho, medio ancho 0,075 del alto) y el MINUS (0,40 del ancho,
+// medio ancho 0,042 del alto) dejan libre una franja arriba; el panel vive ahí, y sus pastillas fluyen en
+// filas que caben en esa franja (draw_stats). La ventana del juego está corrida a la derecha por el recorte
+// de la cámara (en el teléfono de Eai, ~109 px), así que en píxeles de la ventana los botones están más a la
+// izquierda de lo que sus fracciones dicen: el -90 del origen y el -65 del borde derecho son esa corrección.
+// Sin recorte, el panel quedaría ~90 px más a la izquierda de lo ideal (puede rozar el botón L, que se dibuja
+// encima y sigue funcionando).
+constexpr int kHudTop = 17;  // la copia empieza 17 px abajo del borde: la pestaña respira, no se corta
+constexpr int kStatsPad = 14;
+// El buffer del panel: cabe un panel de hasta 768 de ancho y 384 de alto (las pastillas en varias filas).
+constexpr uint32_t kStatsW = 768, kStatsH = 384;
+// El origen del panel y lo ancho que puede ser una fila de pastillas, en píxeles de la ventana.
+void hud_geom(VkExtent2D extent, int* ox, int* max_row_w) {
+    const int w = static_cast<int>(extent.width), h = static_cast<int>(extent.height);
+    *ox = std::max(8, w * 17 / 100 + h * 75 / 1000 - 90 + 12);
+    const int max_right = w * 40 / 100 - h * 42 / 1000 - 65 - 12;
+    *max_row_w = std::max(120, max_right - *ox - 2 * kStatsPad);
+}
 std::atomic<int> g_building{0};  // pipelines in the background threads (shader_queued / shader_done)
 // El panel de ajustes (ver hud.h): un cajón que sale del borde derecho, de un tercio del ancho de la pantalla y toda su
 // altura, con una fila por ajuste.
@@ -177,27 +191,31 @@ public:
         if (!bgra && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB) return;
         const bool stats = !NVN_FLAG("no_hud_frametime") || !NVN_FLAG("no_hud_cpu") || !NVN_FLAG("no_hud_gpu") || !NVN_FLAG("no_hud_ram") ||
                            !NVN_FLAG("no_hud_heat") || !NVN_FLAG("no_hud_shaders");
+        // Dónde va el panel en esta ventana (a la derecha del botón L; ver hud_geom).
+        int ox = 0, max_row_w = 0;
+        hud_geom(extent, &ox, &max_row_w);
         if (!hidden_ && stats) {
-            if (extent.width >= kX + kStatsW && extent.height >= kY + kStatsH &&
+            if (extent.width >= static_cast<uint32_t>(ox) + kStatsW && extent.height >= kHudTop + kStatsH &&
                 reserve(uploads.counter, kStatsW, kStatsH)) {
                 sample(now);
                 Buffer& b = *uploads.counter;
                 uint32_t bw = 0, bh = 0;
-                draw_stats(canvas(b, kStatsW, kStatsH), bgra, &bw, &bh);
+                draw_stats(canvas(b, kStatsW, kStatsH), bgra, max_row_w, &bw, &bh);
                 VkBufferImageCopy region{};
                 region.bufferRowLength = kStatsW;
                 region.bufferImageHeight = kStatsH;
                 region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                region.imageOffset = {kX, kY, 0};
+                region.imageOffset = {ox, kHudTop, 0};
                 region.imageExtent = {bw, bh, 1};
                 overlay_copy(cmd, b, image, region, kStatsW, kStatsH, true);
             }
-        } else if (!hidden_ && extent.width >= kX + kW && extent.height >= kY + kH && reserve(uploads.counter, kW, kH)) {
+        } else if (!hidden_ && extent.width >= static_cast<uint32_t>(ox) + kW && extent.height >= kHudTop + kH &&
+                   reserve(uploads.counter, kW, kH)) {
             Buffer& b = *uploads.counter;
             draw(canvas(b, kW, kH), bgra);
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.imageOffset = {kX, kY, 0};
+            region.imageOffset = {ox, kHudTop, 0};
             region.imageExtent = {kW, kH, 1};
             overlay_copy(cmd, b, image, region, kW, kH, true);
         }
@@ -629,13 +647,14 @@ private:
             low_fps_ = sorted[at] > 0 ? static_cast<float>(1000.0 / sorted[at]) : 0.0f;
         }
     }
-    // El panel "Neon Biohazard": el FPS grande arriba y, debajo, una fila de pastillas con el resto
-    // (DR, ms, 1 % low, CPU, GPU, RAM, HEAT y, si hace falta, SHADERS o DEBUG). Compacto (hud_compact en
-    // mhr.ini, o el cajón lateral) solo trae el FPS y las pastillas del frame (DR, ms, 1 % low).
-    // Esquinas cortadas en ángulo y borde con degradado morado → cian, como el mockup aprobado; el cristal
-    // no es translúcido de verdad (la copia al swapchain es opaca) ni hay brillo: es el RGB de THEME.
-    // bw, bh: la parte del buffer dibujada.
-    void draw_stats(Rgba* px, bool bgra, uint32_t* bw, uint32_t* bh) {
+    // El panel "Neon Biohazard": el FPS grande arriba y, debajo, las pastillas con el resto (DR, ms,
+    // 1 % low, CPU, GPU, RAM, HEAT y, si hace falta, SHADERS o DEBUG), en filas que fluyen hasta
+    // max_row_w — el panel vive arriba, a la derecha del botón L, con aire por encima de la pestaña
+    // (record() le pasa el origen). Compacto (hud_compact en mhr.ini, o el cajón lateral) solo trae el
+    // FPS y las pastillas del frame (DR, ms, 1 % low). Esquinas cortadas en ángulo y borde con degradado
+    // morado → cian, como el mockup aprobado; el cristal no es translúcido de verdad (la copia al swapchain
+    // es opaca) ni hay brillo: es el RGB de THEME. bw, bh: la parte del buffer dibujada.
+    void draw_stats(Rgba* px, bool bgra, int max_row_w, uint32_t* bw, uint32_t* bh) {
         if (last_real_ - text_at_ > 250000000 || !text_at_) {
             text_at_ = last_real_;
             shown_ = static_cast<int>(reals_.size() + generated_.size());
@@ -726,20 +745,41 @@ private:
             }
         }
         // -- medidas --
-        // (cada pastilla: nombre escala 1, valor escala 2; 3 de margen, 2 entre las líneas)
-        const int chip_h = 3 + 7 + 2 + 14 + 3;
-        int chips_w = 0;
+        // (cada pastilla: nombre escala 2, valor escala 3; 6 de margen arriba y abajo, 4 entre las líneas)
+        const int chip_h = 6 + 14 + 4 + 21 + 6;
+        const int chip_gap = 8, row_gap = 8;
+        int chip_w[9];
         for (int k = 0; k < nchips; k++) {
-            const int cw = std::max(static_cast<int>(strlen(chips[k].label)) * 6,
-                                    static_cast<int>(strlen(chips[k].value)) * 12) +
-                           2 * 4;
-            chips_w += cw + (k ? 4 : 0);
+            chip_w[k] = std::max(static_cast<int>(strlen(chips[k].label)) * 12,
+                                 static_cast<int>(strlen(chips[k].value)) * 18) +
+                        2 * 8;
         }
-        const int hero_w = static_cast<int>(strlen(fps_num)) * 30 + 8 + 3 * 12 +
-                           (real_part[0] ? 8 + static_cast<int>(strlen(real_part)) * 6 : 0);
-        const int tab_w = static_cast<int>(strlen("NEON BIOHAZARD")) * 6 + 16;
-        const int w = std::min<int>(kStatsW, std::max({hero_w, chips_w, tab_w}) + 2 * kStatsPad);
-        const int h = std::min<int>(kStatsH, 7 + 8 + 35 + (nchips ? 6 + chip_h : 0) + 8);
+        const int hero_w = static_cast<int>(strlen(fps_num)) * 36 + 8 + 3 * 18 +
+                           (real_part[0] ? 8 + static_cast<int>(strlen(real_part)) * 12 : 0);
+        const int tab_w = static_cast<int>(strlen("NEON BIOHAZARD")) * 12 + 16;
+        // Las pastillas fluyen en filas de, como mucho, max_row_w: la que no cabe baja a la siguiente fila.
+        // (Si aparece SHADERS o DEBUG, se suma una fila; la que hay no se aprieta.)
+        int row_start[9], row_n[9], row_w[9], nrows = 0;
+        for (int k = 0; k < nchips;) {
+            int rw = 0, m = k;
+            while (m < nchips && rw + (m > k ? chip_gap : 0) + chip_w[m] <= max_row_w) {
+                rw += (m > k ? chip_gap : 0) + chip_w[m];
+                m++;
+            }
+            if (m == k) {  // una pastilla sola ya es más ancha que la fila: va sola, y el panel crece hasta ella
+                rw = chip_w[k];
+                m = k + 1;
+            }
+            row_start[nrows] = k;
+            row_n[nrows] = m - k;
+            row_w[nrows] = rw;
+            nrows++;
+            k = m;
+        }
+        int rows_w = 0;
+        for (int r = 0; r < nrows; r++) rows_w = std::max(rows_w, row_w[r]);
+        const int w = std::min<int>(kStatsW, std::max({hero_w, rows_w, tab_w}) + 2 * kStatsPad);
+        const int h = std::min<int>(kStatsH, 11 + 8 + 42 + (nchips ? 10 + nrows * chip_h + (nrows - 1) * row_gap : 0) + 8);
         const auto put = [&](int x, int y, Rgba c) {
             if (x < 0 || y < 0 || x >= w || y >= h) return;
             px[y * static_cast<int>(kStatsW) + x] = bgra ? Rgba{c.b, c.g, c.r, c.a} : c;
@@ -801,44 +841,46 @@ private:
             }
         };
         // -- dibujo --
-        chamfer_grad(0, 7, w, h - 7, 12);           // el borde del panel: degradado
-        chamfer(2, 9, w - 4, h - 11, 10, kHudBack);  // el fondo, 2 px dentro
-        // La pestaña, a caballo del borde superior, centrada.
+        chamfer_grad(0, 11, w, h - 11, 12);          // el borde del panel: degradado
+        chamfer(2, 13, w - 4, h - 15, 10, kHudBack);  // el fondo, 2 px dentro
+        // La pestaña, a caballo del borde superior, centrada (más grande que antes: se lee).
         const int tab_x = (w - tab_w) / 2;
-        chamfer_grad(tab_x, 0, tab_w, 14, 4);
-        chamfer(tab_x + 1, 1, tab_w - 2, 12, 3, kHudBack);
-        text(tab_x + 8, 3, 1, "NEON BIOHAZARD", kHudTabText);
+        chamfer_grad(tab_x, 0, tab_w, 22, 6);
+        chamfer(tab_x + 1, 1, tab_w - 2, 20, 5, kHudBack);
+        text(tab_x + 8, 4, 2, "NEON BIOHAZARD", kHudTabText);
         // El FPS grande, con "FPS" al lado, abajo alineado.
         int x = kStatsPad;
-        const int hero_y = 7 + 8;
-        text(x, hero_y, 5, fps_num, fps_color);
-        x += static_cast<int>(strlen(fps_num)) * 30 + 8;
-        text(x, hero_y + 35 - 14, 2, "FPS", kHudFpsLabel);
-        x += 3 * 12 + 8;
-        if (real_part[0]) text(x, hero_y + 35 - 7, 1, real_part, kHudDim);
-        // Las pastillas, en una fila.
+        const int hero_y = 11 + 8;
+        text(x, hero_y, 6, fps_num, fps_color);
+        x += static_cast<int>(strlen(fps_num)) * 36 + 8;
+        text(x, hero_y + 42 - 21, 3, "FPS", kHudFpsLabel);
+        x += 3 * 18 + 8;
+        if (real_part[0]) text(x, hero_y + 42 - 14, 2, real_part, kHudDim);
+        // Las pastillas, en filas, cada fila centrada en el panel.
         if (nchips) {
-            int cx = kStatsPad;
-            const int cy = hero_y + 35 + 6;
-            for (int k = 0; k < nchips; k++) {
-                const Chip& chip = chips[k];
-                const int cw = std::max(static_cast<int>(strlen(chip.label)) * 6,
-                                        static_cast<int>(strlen(chip.value)) * 12) +
-                               2 * 4;
-                // El borde: 1 px, degradado si va bien, ámbar/rojo si avisa.
-                if (chip.alert) {
-                    const Rgba edge = chip.alert == 2 ? kHudBad : kHudWarn;
-                    rrect(cx, cy, cw, chip_h, 6, edge);
-                } else {
-                    rrect_grad(cx, cy, cw, chip_h, 6);
+            int cy = hero_y + 42 + 10;
+            for (int r = 0; r < nrows; r++) {
+                int cx = kStatsPad + (rows_w - row_w[r]) / 2;
+                for (int j = 0; j < row_n[r]; j++) {
+                    const int k = row_start[r] + j;
+                    const Chip& chip = chips[k];
+                    const int cw = chip_w[k];
+                    // El borde: 1 px, degradado si va bien, ámbar/rojo si avisa.
+                    if (chip.alert) {
+                        const Rgba edge = chip.alert == 2 ? kHudBad : kHudWarn;
+                        rrect(cx, cy, cw, chip_h, 8, edge);
+                    } else {
+                        rrect_grad(cx, cy, cw, chip_h, 8);
+                    }
+                    rrect(cx + 1, cy + 1, cw - 2, chip_h - 2, 7, kHudChip);
+                    const Rgba vcolor = chip.alert == 2 ? kHudBad : chip.alert == 1 ? kHudWarn : kHudText;
+                    const int lw = static_cast<int>(strlen(chip.label)) * 12;
+                    const int vw = static_cast<int>(strlen(chip.value)) * 18;
+                    text(cx + (cw - lw) / 2, cy + 6, 2, chip.label, kHudFpsLabel);
+                    text(cx + (cw - vw) / 2, cy + 6 + 14 + 4, 3, chip.value, vcolor);
+                    cx += cw + chip_gap;
                 }
-                rrect(cx + 1, cy + 1, cw - 2, chip_h - 2, 5, kHudChip);
-                const Rgba vcolor = chip.alert == 2 ? kHudBad : chip.alert == 1 ? kHudWarn : kHudText;
-                const int lw = static_cast<int>(strlen(chip.label)) * 6;
-                const int vw = static_cast<int>(strlen(chip.value)) * 12;
-                text(cx + (cw - lw) / 2, cy + 3, 1, chip.label, kHudFpsLabel);
-                text(cx + (cw - vw) / 2, cy + 3 + 7 + 2, 2, chip.value, vcolor);
-                cx += cw + 4;
+                cy += chip_h + row_gap;
             }
         }
         *bw = static_cast<uint32_t>(w);
