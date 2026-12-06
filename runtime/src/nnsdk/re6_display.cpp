@@ -315,28 +315,47 @@ void apply_re6_display(const NnsdkHost& host) {
     else if (NVN_FLAG("resolution_540")) bw = 960, bh = 540;  // weak phones (the HUD is drawn at it too: softer text)
     else if (NVN_FLAG("resolution_360")) bw = 640, bh = 360;  // the weakest (Low-end mode's Toaster: frame rate over looks)
     // Prompt 3 — resolução dinâmica de verdade, no próximo arranque: o governador (window.cpp,
-    // dynres_re6) pede um degrau abaixo em <datos>/dynres_next ("540" ou "360") quando fica 60 s a
-    // 0,50x. Consome-se aqui (apaga-se): vale um arranque — se o telefone continuar lento, o
-    // governador pede de novo; se recuperar, ele cancela o pedido antes do arranque. O menu continua
-    // a mandar no arranque a seguir a esse, e a resolução do menu também só vale no próximo arranque
-    // (SettingsMenu.java). Um valor fora da lista é lixo e apaga-se sem travar o arranque. As contas
-    // são exatas (16:9): 540 -> 960x540, 360 -> 640x360, 720 -> 1280x720, 900 -> 1600x900,
-    // 1080 -> 1920x1080. O fit da tela (aspect_fit, abaixo) ajusta a partir daqui como antes.
+    // dynres_re6) pede um degrau abaixo em <datos>/dynres_next ("540" ou "360") quando fica 30 s a
+    // 0,50x (30 s, não 60: no log #83 a sessão congelou com ~40 s a 0,50x e o pedido nunca saiu).
+    // Consome-se aqui (apaga-se): vale um arranque — se o telefone continuar lento, o governador
+    // pede de novo; se recuperar, ele cancela o pedido antes do arranque. O menu continua a mandar
+    // no arranque a seguir a esse, e a resolução do menu também só vale no próximo arranque
+    // (SettingsMenu.java). Um valor fora da lista é lixo e apaga-se sem travar o arranque — tal como
+    // um ficheiro ilegível ("abc"): antes só se apagava quando o número existia e era inválido, e um
+    // ficheiro sem número ficava para sempre. As contas são exatas (16:9): 540 -> 960x540,
+    // 360 -> 640x360, 720 -> 1280x720, 900 -> 1600x900, 1080 -> 1920x1080. O fit da tela (aspect_fit,
+    // abaixo) ajusta a partir daqui como antes.
     {
         const char* data = getenv("NIER_DATA");
         const std::string path = std::string(data ? data : ".") + "/dynres_next";
         int lines = 0;
+        bool had_file = false, read_ok = false;
         if (FILE* f = fopen(path.c_str(), "r")) {
-            if (fscanf(f, "%d", &lines) != 1) lines = 0;
+            had_file = true;
+            read_ok = fscanf(f, "%d", &lines) == 1;
             fclose(f);
         }
-        if (lines == 360 || lines == 540 || lines == 720 || lines == 900 || lines == 1080) {
+        if (read_ok && (lines == 360 || lines == 540 || lines == 720 || lines == 900 || lines == 1080)) {
             bw = static_cast<uint32_t>(lines) * 16 / 9;
             bh = static_cast<uint32_t>(lines);
             remove(path.c_str());
             printf("[re6] resolução dinâmica: próximo arranque a %ux%u (pedido do governador)\n", bw, bh);
-        } else if (lines != 0) {
-            remove(path.c_str());
+        } else if (had_file) {
+            remove(path.c_str());  // lixo ou pedido vazio: não fica para o próximo arranque
+        }
+    }
+    // A base real deste arranque, para o governador (window.cpp, base_lines()): as linhas 16:9 com que
+    // o jogo vai arrancar, venham das flags do menu ou do marcador consumido acima. Sem isto o
+    // governador lia só as flags e, num arranque já a 360p por marcador (menu a 540p), pedia 360p
+    // outra vez em todas as sessões sem nunca chegar ao "não há degrau abaixo". Escreve-se em todos
+    // os arranques, por isso nunca fica velho: se o Eai mudar a resolução no menu, o próximo arranque
+    // regista a nova. Se a escrita falhar, o governador volta às flags (o comportamento de antes).
+    {
+        const char* data = getenv("NIER_DATA");
+        const std::string path = std::string(data ? data : ".") + "/dynres_base";
+        if (FILE* f = fopen(path.c_str(), "w")) {
+            fprintf(f, "%d\n", static_cast<int>(bh));
+            fclose(f);
         }
     }
     // Fullscreen fit: both sizes in the screen's shape, and the cameras with them.

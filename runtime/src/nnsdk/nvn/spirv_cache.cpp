@@ -13,6 +13,8 @@
 
 #include "nnsdk/nvn/nvn.h"
 
+#include "nnsdk/nvn/commands.h"  // pin_background_thread
+
 namespace nvn::spirv_cache {
 
 namespace {
@@ -174,6 +176,7 @@ void Cache::open(const std::string& path, uint64_t build) {
     path_ = path;
     build_ = build;
     thread_ = std::thread([this] {
+        nvn::pin_background_thread();  // (2026-12-06) disk reads/writes on the slow cores, like the other cache writers
         load();
         write_loop();
     });

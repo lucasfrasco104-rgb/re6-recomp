@@ -61,6 +61,7 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/executor.cpp
   src/nnsdk/nvn/pipeline_compiler.cpp
   src/nnsdk/nvn/driver_pipeline_cache.cpp
+  src/nnsdk/nvn/deswizzle_disk_cache.cpp
   src/nnsdk/nvn/gpu_memory.cpp
   src/nnsdk/nvn/memory.cpp
   src/nnsdk/nvn/layout.cpp

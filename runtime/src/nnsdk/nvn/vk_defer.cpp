@@ -122,11 +122,19 @@ void relax() {
 #endif
 }
 
-// Makes the queued calls up to what is written now; with `reading` held
-void drain() {
+// Makes the queued calls up to what is written now; with `reading` held.
+// The replay thread drains in batches of at most kDrainMax calls: finish() waits on `reading` for the batch in
+// flight, and an unbounded batch is an unbounded wait (log #83: finish at 107-163 ms with 1300-1800 draws a
+// frame, ~8-10 calls a draw). 1024 calls is ~1-3 ms on a slow core; finish still drains the tail itself, on
+// the fast core, so capping only bounds the wait, never the throughput (the replay loop just takes `reading`
+// again for the next batch). finish() itself drains uncapped: it has to make every call before the command
+// buffer ends.
+constexpr uint64_t kDrainMax = 1024;
+void drain(uint64_t max_calls = ~uint64_t{0}) {
     uint64_t done = Q.done.load(std::memory_order_relaxed);
     const uint64_t until = Q.written.load(std::memory_order_acquire);
-    while (done < until) {
+    uint64_t made = 0;
+    while (done < until && made < max_calls) {
         Node* n = reinterpret_cast<Node*>(Q.chunks[Q.r_chunk] + Q.r_offset);
         if (!n->run) {
             Q.r_chunk++;
@@ -136,6 +144,7 @@ void drain() {
         n->run(n);
         Q.r_offset += n->size;
         done++;
+        made++;
     }
     Q.done.store(done, std::memory_order_release);
 }
@@ -293,7 +302,7 @@ void replay_loop() {
                 nap();
                 continue;
             }
-            drain();
+            drain(kDrainMax);  // (a batch at a time: finish waits on `reading`, see drain)
             Q.reading.clear(std::memory_order_release);
             continue;
         }
@@ -312,7 +321,7 @@ void replay_loop() {
             continue;
         }
         while (Q.reading.test_and_set(std::memory_order_acquire)) relax();
-        drain();
+        drain(kDrainMax);  // (a batch at a time: finish waits on `reading`, see drain)
         Q.reading.clear(std::memory_order_release);
         if (Q.waiting.load(std::memory_order_acquire)) {
             std::lock_guard g(Q.m);

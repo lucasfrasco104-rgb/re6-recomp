@@ -293,8 +293,14 @@ void renderer_switches(const uint8_t* base) {
     ours = off;
 
     // Effects buffer: one or two steps smaller than the game's. Ambient occlusion: 0.
+    // (2026-12-06) At the governor's floor (0.50x) the game is already at its cheapest for shadows, mip bias and
+    // tiny draws, but particles still render into the full effects buffer. <datos>/effects_dynres (mhr.ini,
+    // off by default: the current behaviour) adds one step while the governor is at 0.50x, on top of the
+    // menu's effects_lower/effects_lowest, and gives it back when the level rises: int_switch remembers the
+    // game's own value, so nothing is lost.
     {
-        const uint32_t steps = NVN_FLAG("effects_lowest") ? 2 : NVN_FLAG("effects_lower") ? 1 : 0;
+        uint32_t steps = NVN_FLAG("effects_lowest") ? 2 : NVN_FLAG("effects_lower") ? 1 : 0;
+        if (NVN_FLAG("effects_dynres") && dynres_level() == 50) steps += 1;
         int_switch(renderer, g_effects, steps != 0, [&](uint32_t game) { return std::min<uint32_t>(game + steps, 4); });
         int_switch(renderer, g_ao, NVN_FLAG("no_ao"), [](uint32_t) { return 0u; });
     }

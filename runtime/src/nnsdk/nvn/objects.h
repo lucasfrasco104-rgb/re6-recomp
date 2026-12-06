@@ -147,6 +147,8 @@ struct Texture {
     uint32_t returned = 0;         // times its level 0 went back to its memory (linear: the CPU reads it, executor.cpp)
     bool rt_recurring = false;
     bool storage_image = false;  // la imagen se creó con STORAGE: se puede enlazar como imagen (ejecutor)
+    bool shadow_scaled = false;  // shadow_scale (mhr.ini, texture.cpp): este mapa de sombras se creó a 1/2 o 1/4
+                                 // del tamaño que pidió el juego; el tripwire de ensure_render_pass lo vigila
     bool uploaded = false;
     bool mapping_changed = false;  // Atomic access after registration: MapVirtual can run on the streaming thread.
     uint64_t content_hash = 0;   // de su memoria al subirla: si cambia, el juego la ha reescrito
@@ -412,6 +414,8 @@ struct DropStats {
     // la explosión por frame, frente a los draws lógicos de arriba.
     std::atomic<uint64_t> occlusion_culled{0};  // draws saltados por la oclusión del frame anterior (M1): para el
     // log de ritmo, cuántos se recortan por frame de media, frente a los draws emitidos de arriba.
+    std::atomic<uint64_t> pixel_culled{0};  // (O8, 2026-12-06) draws saltados por el pixel cut (render_distance):
+    // para el log de ritmo, igual que occlusion_culled de arriba.
     std::atomic<uint64_t> pipelines_known{0}, pipelines_known_ns{0};  // already recorded: made in NvnSubmit, not on the threads
     std::atomic<uint64_t> translated_live{0}, translated_live_ns{0};  // traducciones (no de la caché) en NvnSubmit
     std::atomic<uint64_t> prefetched{0}, prefetch_ns{0};             // las del hilo de la precarga

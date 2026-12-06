@@ -48,6 +48,7 @@
 #include "nnsdk/nvn/resource_access.h"
 #include "nnsdk/nvn/texture_view.h"
 #include "nnsdk/nvn/driver_pipeline_cache.h"
+#include "nnsdk/nvn/deswizzle_disk_cache.h"
 #include "nnsdk/nvn/pipeline_compiler.h"
 #include "nnsdk/nvn/queue_state.h"
 #include "nnsdk/nvn/count_check.h"
@@ -1514,8 +1515,18 @@ private:
     struct OcclusionAabb { float min_x, min_y, min_z, max_x, max_y, max_z; };
     std::unordered_map<uint64_t, OcclusionAabb> occlusion_aabbs_;
     uint64_t occlusion_cache_frame_ = 0;
-    bool occlusion_hidden(const cmd::Draw& d);
+    bool occlusion_hidden(const cmd::Draw& d, const OcclusionAabb** box_out = nullptr);
     const OcclusionAabb* occlusion_aabb(const cmd::Draw& d);
+    // O8 (2026-12-06) — "pixel cut": o máximo viável de culling por distância (ver pixel_cut(), a seguir a
+    // occlusion_aabb). Não é um corte por distância como o do Minecraft — não há alavanca segura para isso no
+    // port (a auditoria está no relatório perf-render-distance-2026-12-06.md) — e sim um corte pelo tamanho
+    // projetado na tela: um draw opaco da cena cuja caixa cobre menos de N pixels não se vê, e saltá-lo poupa a
+    // tradução inteira. A caixa vem da oclusão (box_out de occlusion_hidden(), sem ler vértices duas vezes).
+    // pixel_dist_ é só diagnóstico (sempre contado quando há caixa válida): em que balde de distância cai cada
+    // draw opaco da cena — é o dado que falta para responder, com números do telefone, o que um corte por
+    // distância estilo Minecraft removeria. Vem no dump de perfil (perf_stats).
+    bool pixel_cut(const OcclusionAabb& box);
+    uint64_t pixel_dist_[4] = {};  // draws opacos da cena com AABB válida, por near_w: <10 m, 10-30 m, 30-60 m, >60 m
     // Diagnóstico (O4, 2026-12-05): por qué un draw NO se recorta — un contador por guarda de occlusion_hidden()
     // y por motivo de occlusion_aabb(). El ritmo solo decía "0 ocluidos/frame"; el log de perfil del periodo
     // vuelca estos contadores, así el siguiente log dice qué guarda bloquea cada draw.
@@ -1755,6 +1766,13 @@ private:
         return true;
     }
     bool shadow_skip_logged_ = false;
+    // Half-rate shadows (shadow_half_rate, mhr.ini): on odd frames the shadow map is not redrawn — the main pass
+    // samples the previous frame's map. frame_ advances once per present (next_frame), so the clear and the draws
+    // of one frame always agree on the parity.
+    bool shadow_half_skip() const { return NVN_FLAG("shadow_half_rate") && (frame_ % 2 == 1); }
+    bool shadow_half_logged_ = false;
+    uint64_t shadow_half_frame_ = 0;  // draws da sombra saltados neste frame (log por frame, como o tiny cut)
+    bool shadow_scale_warn_logged_ = false;  // tripwire: mapa reduzido ligado com cor (ensure_render_pass)
     VkSampleCountFlagBits rp_samples_ = VK_SAMPLE_COUNT_1_BIT;
     VkRect2D rp_area_{};          // renderArea del pase abierto
     bool rp_area_full_ = true;    // ...y si es el framebuffer entero
@@ -1798,6 +1816,7 @@ private:
     std::vector<PendingClear> pending_clears_;
     bool defer_clear(Texture* t, const TextureViewDesc& v, VkImageAspectFlags aspects, const VkClearValue& value);
     void flush_clears(const Texture* only, const VkImageSubresourceRange* range = nullptr);
+    void drop_pending_clears(const Texture* t);  // descarta (sem executar) os borrados diferidos dessa textura
     void touch_targets();
     static VkExtent2D target_extent(const cmd::SetRenderTargets& targets);
     // Barrera de NVN aplazada al final del pase abierto (nvn_barrier), y si en el pase ya se escribió storage
@@ -2104,6 +2123,7 @@ private:
     bool early_repeat_ = false;  // the draw in course has the key of an earlier one (dup_count: is it so for Vulkan?)
     uint64_t repeat_early_ = 0, repeat_skipped_ = 0, repeat_mismatch_ = 0;
     uint64_t tiny_cut_frame_ = 0;  // (O7) draws cortados neste frame pelo tiny cut, para a linha de log por frame
+    uint64_t pixel_cut_frame_ = 0;  // (O8) draws cortados neste frame pelo pixel cut, para a linha de log por frame
     // Each stage's texture and sampler bindings as one number: every slot's hash, XORed, kept up to date as they are
     // bound, but only while one of the two switches is on (repeats_on_; made anew when one comes on)
     uint64_t texture_binds_[kStages] = {};
@@ -2607,6 +2627,12 @@ private:
     size_t deswizzle_cache_bytes_ = 0;
     uint64_t prof_deswizzle_cache_hits_ = 0, prof_deswizzle_cache_hit_bytes_ = 0, prof_deswizzle_cache_miss_ = 0,
              prof_deswizzle_cache_miss_bytes_ = 0;
+    // Caché de deswizzle em disco (2026-12-06, deswizzle_disk_cache.cpp): os mesmos níveis, entre sessões.
+    // Os contadores contam o disco (acertos/falhanços/guardados); os ficheiros/bytes/despejados vêm de
+    // deswizzle_disk::stats() no perfil. Só a RAM decide o que se guarda: o disco só recebe o que a CPU
+    // deswizzleou de novo (nunca um acerto — esse já lá estava, ou já foi enfileirado nesta sessão).
+    uint64_t prof_disk_deswizzle_hits_ = 0, prof_disk_deswizzle_hit_bytes_ = 0, prof_disk_deswizzle_miss_ = 0,
+             prof_disk_deswizzle_miss_bytes_ = 0, prof_disk_deswizzle_stored_ = 0;
     bool deswizzle_cache_lookup(const DeswizzleKey& key, size_t size, std::vector<uint8_t>& out, size_t& zeros);
     void deswizzle_cache_insert(const DeswizzleKey& key, const uint8_t* bytes, size_t size, size_t zeros);
     uint64_t prof_warm_taken_ = 0, prof_warm_waits_ = 0;
@@ -2841,10 +2867,11 @@ public:
 private:
     uint64_t draws_ = 0, skipped_draws_ = 0, dispatches_ = 0, gpu_dispatches_ = 0;
     // Skipped draws by why (the verbose log's draw line lists them): tess, multi, absurd_ind, absurd_dir, no_vs,
-    // bindless, pass, pipeline, set, count_set, gpu_data, indices, occl, tiny
-    uint64_t skipped_why_[14] = {};
-    static constexpr const char* kSkipWhy[14] = {"tess", "multi", "absurd_ind", "absurd_dir", "no_vs", "bindless", "pass",
-                                                 "pipeline", "set", "count_set", "gpu_data", "indices", "occl", "tiny"};
+    // bindless, pass, pipeline, set, count_set, gpu_data, indices, occl, tiny, pixel
+    uint64_t skipped_why_[15] = {};
+    static constexpr const char* kSkipWhy[15] = {"tess", "multi", "absurd_ind", "absurd_dir", "no_vs", "bindless", "pass",
+                                                 "pipeline", "set", "count_set", "gpu_data", "indices", "occl", "tiny",
+                                                 "pixel"};
     void skip_draw(int why) {
         skipped_draws_++;
         skipped_why_[why]++;
@@ -2863,7 +2890,7 @@ private:
     std::vector<uint64_t> cull_meshes_;
     std::vector<uint64_t> cull_meshes_read_;  // (the presenting thread's copy)
     std::chrono::steady_clock::time_point range_read_at_{};
-    uint64_t diag_draws_ = 0, diag_skipped_ = 0, diag_pending_ = 0, diag_why_[14] = {};
+    uint64_t diag_draws_ = 0, diag_skipped_ = 0, diag_pending_ = 0, diag_why_[15] = {};
     std::chrono::steady_clock::time_point diag_at_{};
 };
 
@@ -4054,7 +4081,9 @@ void Executor::read_flags() {
     bindless_ = !NVN_FLAG("no_bindless");
     sampler_compare_af_ = NVN_FLAG("af_compare");
     sampler_game_af_ = NVN_FLAG("game_af");
-    sampler_no_shadows_ = NVN_FLAG("no_shadows") || dynres_level() == 50;  // (the governor, at 0.50x: see draw())
+    sampler_no_shadows_ = NVN_FLAG("no_shadows") || dynres_level() == 50 ||
+                          (NVN_FLAG("shadow_off_75") && dynres_level() == 75);  // (the governor, at 0.50x — and at
+                                                                                 // 0.75x with shadow_off_75: see draw())
     fixed_samplers_ = !NVN_FLAG("no_fixed_sampler");
     image_base_120_ = !NVN_FLAG("image_base_128");
     cache_sets_ = !NVN_FLAG("no_set_cache");
@@ -5248,6 +5277,11 @@ void Executor::upload(Texture& t) {
     if (t.desc.flags & 0x20) t.mapped_levels.resize(slots);
     const bool upload_v1 = NVN_FLAG("upload_v1");
     const bool deswizzle_cache = !NVN_FLAG("no_deswizzle_cache");  // P1-2 (<datos>/no_deswizzle_cache: sem caché)
+    // Em disco (2026-12-06): a mesma caché, entre sessões (deswizzle_disk_cache.cpp). Por omissão LIGADA;
+    // <datos>/no_deswizzle_disk_cache (ficheiro vazio) ou `no_deswizzle_disk_cache = 1` no mhr.ini desliga só o
+    // disco. Depende da RAM: com no_deswizzle_cache o disco também não é usado (é o interruptor-mestre). Todos
+    // os erros de disco degradam para falhanço — o caminho actual corre como antes.
+    const bool disk_deswizzle_cache = deswizzle_cache && !NVN_FLAG("no_deswizzle_disk_cache");
     bool any_level_done = false;  // a level of this texture was really uploaded in this call (see below)
     bool deferred_any = false;   // a level was left for the next frame: the texture stays dirty
     for (uint32_t layer = 0; layer < std::min(L.layers, t.layers); layer++) {
@@ -5292,6 +5326,23 @@ void Executor::upload(Texture& t) {
                     const DeswizzleKey key{hash, lv.width_blocks, lv.height_blocks, lv.depth, lv.block_height_gobs,
                                            lv.block_depth, lv.row_gobs, bpb};
                     cached_hit = deswizzle_cache_lookup(key, linear_size, cached_level, cached_zeros);
+                    // Em disco (2026-12-06): a RAM falhou — o disco pode ter o nível de outra sessão (a
+                    // leitura é no hilo do envio, mas substitui o deswizzle de CPU dos mesmos bytes). Um
+                    // acerto do disco também semeia a RAM, para a próxima subida não tocar no disco.
+                    if (!cached_hit && disk_deswizzle_cache) {
+                        const deswizzle_disk::Key dkey{hash, lv.width_blocks, lv.height_blocks, lv.depth,
+                                                       lv.block_height_gobs, lv.block_depth, lv.row_gobs, bpb};
+                        if (deswizzle_disk::load(dkey, vk()->props.driverVersion, linear_size, cached_level,
+                                                 cached_zeros)) {
+                            cached_hit = true;
+                            prof_disk_deswizzle_hits_++;
+                            prof_disk_deswizzle_hit_bytes_ += linear_size;
+                            deswizzle_cache_insert(key, cached_level.data(), linear_size, cached_zeros);
+                        } else {
+                            prof_disk_deswizzle_miss_++;
+                            prof_disk_deswizzle_miss_bytes_ += linear_size;
+                        }
+                    }
                 }
             }
             // Descomprimida en la CPU (t.bcn): los bloques van primero a una memoria de paso, y lo que llega a la GPU son
@@ -5307,8 +5358,10 @@ void Executor::upload(Texture& t) {
             // blocks from the same staging range the CPU deswizzled into, so nothing else changes; the barrier
             // before decode_level (below) is what makes the unswizzle shader's writes visible to the decode
             // shader. BC6H/BC7 keep the CPU (bc_on_gpu says no), ASTC textures too (bc_gpu needs !t.astc), and
-            // a deswizzle-cache hit still wins over a dispatch (a memcpy of the blocks). Off with the menu's GPU
-            // unswizzle, or with <datos>/no_gpu_bc (which also turns the decode off).
+            // a deswizzle-cache hit still wins over a dispatch (a memcpy of the blocks). (2026-12-06: o acerto
+            // vence o dispatch também fora do BC — um memcpy da RAM/disco para o staging é mais barato que
+            // copiar os bytes tiled e despachar o unswizzle; o resultado é byte a byte o mesmo.) Off with the
+            // menu's GPU unswizzle, or with <datos>/no_gpu_bc (which also turns the decode off).
             // (2026-12-06, congelamento da #83) O default fica LIGADO: a investigação do log #83 não achou
             // nada contra o decode BC na GPU — a barreira compute→compute está aqui em baixo, os dispatches
             // são limitados pelo tamanho da textura, os shaders têm limites fixos e robustBufferAccess está
@@ -5316,8 +5369,8 @@ void Executor::upload(Texture& t) {
             // O congelamento foi o NvnSubmit parado numa espera sem prazo (ver wait_slot e vk_defer::finish),
             // não o trabalho da GPU. Desligar devolveria os 53-94 ms de deswizzle de CPU da #82.
             const bool gpu_rows = !L.linear && !count_zeros && !upload_v1 && (lv.width_blocks * bpb) % 16 == 0 &&
-                                  lv.size <= kStagingChunk && linear_size >= 16 &&
-                                  (!t.bcn || (bc_gpu && !cached_hit)) && unswizzle_on_gpu();
+                                  lv.size <= kStagingChunk && linear_size >= 16 && !cached_hit &&
+                                  (!t.bcn || bc_gpu) && unswizzle_on_gpu();
             // Deswizzle em lote por frame (2026-12-05, Mali-G57: um frame ao entrar numa área deswizzlou
             // 147 MB em 51 ms): com <datos>/upload_budget, o deswizzle de CPU para a 32 MB por frame. Os níveis
             // que passam disso ficam para o próximo frame — a residência já mostra um mip menor entretanto —
@@ -5405,6 +5458,17 @@ void Executor::upload(Texture& t) {
                         const DeswizzleKey key{level_hash, lv.width_blocks, lv.height_blocks, lv.depth,
                                                lv.block_height_gobs, lv.block_depth, lv.row_gobs, bpb};
                         deswizzle_cache_insert(key, a.data, linear_size, count_zeros ? zeros : 0);
+                        // Em disco (2026-12-06): o mesmo resultado, para a próxima sessão. A cópia e a escrita
+                        // são em 2.º plano (o hilo DeswizzleDisco); se a fila estiver cheia, o nível fica por
+                        // guardar desta vez. Só se guarda o que a CPU deswizzleou agora — um acerto (RAM/disco)
+                        // já lá estava, e o caminho da GPU não passa por aqui.
+                        if (disk_deswizzle_cache) {
+                            const deswizzle_disk::Key dkey{level_hash, lv.width_blocks, lv.height_blocks, lv.depth,
+                                                           lv.block_height_gobs, lv.block_depth, lv.row_gobs, bpb};
+                            deswizzle_disk::store(dkey, vk()->props.driverVersion, a.data, linear_size,
+                                                  count_zeros ? zeros : 0);
+                            prof_disk_deswizzle_stored_++;
+                        }
                     }
                 }
             }
@@ -6099,6 +6163,19 @@ bool Executor::ensure_render_pass(bool full_area, const cmd::SetRenderTargets* p
     if (rt.depth && std::find(frame_targets_.begin(), frame_targets_.end(), rt.depth) == frame_targets_.end())
         frame_targets_.push_back(rt.depth);
     if (views.empty()) return false;
+    // Tripwire (shadow_scale): a downscaled shadow map bound together with colour targets is NOT a shadow pass —
+    // the colour would render clipped to the smaller framebuffer. The scale is off by default and only layered depth
+    // textures are ever halved, so this should never fire; if it does, the texture that matched was not a shadow map
+    // — turn shadow_scale off and report the line below.
+    if (rt.depth && rt.depth->shadow_scaled && !shadow_scale_warn_logged_) {
+        for (int k = 0; k < rt.count; k++) {
+            if (!rt.colors[k]) continue;
+            shadow_scale_warn_logged_ = true;
+            NVN_LOG("shadow_scale: AVISO — mapa de sombras reduzido (%ux%u) ligado com %d targets de cor: não é um passe de sombras, a cor vai sair recortada; desligue shadow_scale\n",
+                    rt.depth->desc.width, rt.depth->desc.height, rt.count);
+            break;
+        }
+    }
     // El de LOAD/STORE: con él se crean los framebuffers y los pipelines (las cargas y guardados no cuentan para la
     // compatibilidad, así que valen para el que se empiece de verdad).
     VkRenderPass rp = render_pass(formats, static_cast<uint32_t>(rt.count), depth, samples);
@@ -6463,6 +6540,15 @@ bool Executor::defer_clear(Texture* t, const TextureViewDesc& v, VkImageAspectFl
     return true;
 }
 
+// Descarta (sem executar) os borrados diferidos dessa textura: a meia taxa das sombras precisa que o mapa guarde o
+// conteúdo do frame anterior, e um borrado pendente seria descarregado ao amostrar o mapa (flush_clears).
+void Executor::drop_pending_clears(const Texture* t) {
+    if (pending_clears_.empty()) return;
+    pending_clears_.erase(std::remove_if(pending_clears_.begin(), pending_clears_.end(),
+                                         [&](const PendingClear& p) { return p.texture == t; }),
+                          pending_clears_.end());
+}
+
 // Hace ya los borrados diferidos de esa textura (de todas si es nula), fuera del render pass: la van a leer sin
 // empezar un pase con ella (muestrearla, copiarla, presentarla, volcarla) o se acaba el envío.
 void Executor::flush_clears(const Texture* only, const VkImageSubresourceRange* needed) {
@@ -6637,7 +6723,7 @@ void Executor::read_scene_depth() {
 // bastante más cerca), se dibuja. El margen es generoso (1,5 m o el 20% de la distancia, lo mayor) para absorber
 // el movimiento de la cámara entre el frame muestreado y este. Al virar una esquina, un objeto que acaba de
 // aparecer puede faltar 1-2 frames: el precio de recortar por el frame anterior; <datos>/no_occlusion lo apaga.
-bool Executor::occlusion_hidden(const cmd::Draw& d) {
+bool Executor::occlusion_hidden(const cmd::Draw& d, const OcclusionAabb** box_out) {
     if (NVN_FLAG("no_occlusion") || diag_no_cull_) { occl_why_[kOcOff]++; return false; }
     if (!occlusion_ready_ || frame_ - occlusion_frame_ > 2) { occl_why_[kOcNoGrid]++; return false; }
     if (!scene_ok_ || !scene_depth_ || st_.rt.depth.get() != scene_depth_.get() || st_.rt.count < 1) {
@@ -6658,6 +6744,7 @@ bool Executor::occlusion_hidden(const cmd::Draw& d) {
     if (func < 2 || func > 7) { occl_why_[kOcDepthFunc]++; return false; }  // ALWAYS/NEVER: su visibilidad no la decide la profundidad
     const OcclusionAabb* box = occlusion_aabb(d);
     if (!box) return false;  // el motivo ya se contó dentro de occlusion_aabb()
+    if (box_out) *box_out = box;  // (O8) a caixa válida serve também ao pixel cut, sem ler os vértices duas vezes
     // Las 8 esquinas a clip con la view-projection de la escena (column-major, como en sight_probe.cpp: el w es
     // la distancia a lo largo de la vista). Una esquina en la cámara o detrás invalida el test.
     const float* m = scene_matrix_;
@@ -6807,6 +6894,132 @@ const Executor::OcclusionAabb* Executor::occlusion_aabb(const cmd::Draw& d) {
     return &inserted.first->second;
 }
 
+// (O8) render_distance, de <datos>/mhr.ini: 0 desligado (padrão: o comportamento atual, nada muda), 1 conservador,
+// 2 agressivo. Lido como os números de picture_filter.cpp (ini::read + strtol, com clamp), com cache de 1 s para
+// não reler o ficheiro por draw; uma linha no log quando o nível muda (só se for > 0, para não sujar o arranque).
+static int render_distance_level() {
+    static auto last = std::chrono::steady_clock::time_point{};
+    static int level = 0, logged = -1;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::seconds(1)) return level;
+    last = now;
+    const auto values = nnsdk::ini::read();
+    const auto it = values.find("render_distance");
+    int v = 0;
+    if (it != values.end()) {
+        v = static_cast<int>(std::strtol(it->second.c_str(), nullptr, 10));
+        if (v < 0) v = 0;
+        if (v > 2) v = 2;
+    }
+    level = v;
+    if (level != logged) {
+        logged = level;
+        if (level > 0)
+            NVN_LOG("render_distance: nível %d (%s)\n", level,
+                    level == 1 ? "conservador: só com o governador em 0,75x/0,50x, menos de 1 px"
+                               : "agressivo: em qualquer nível, menos de 1 px (2 px a 0,50x)");
+    }
+    return level;
+}
+
+// O8 (2026-12-06) — "pixel cut": o máximo viável de culling por distância, e o veredito da auditoria em código.
+//
+// POR QUE NÃO HÁ UM CORTE POR DISTÂNCIA (estilo Minecraft) NESTE PORT:
+//   1. O jogo é MT Framework e controla a distância internamente; o port só vê chamadas NVN→Vulkan
+//      (cmd::Draw: primitiva, índices, endereços) — não há lista de entidades, nem distância por objeto,
+//      nem LOD. O único sinal de distância que existe é derivado: a matriz view-projection da cena
+//      (scene_matrix_, os primeiros 64 bytes do uniform buffer 0 do vertex stage) + a AABB da mesh em
+//      espaço-mundo (occlusion_aabb, M1).
+//   2. Essa AABB SUPÕE vértices em espaço-mundo. Um objeto dinâmico com matriz de modelo dá uma caixa em
+//      espaço local — e a defesa que existe (diagonal entre 2 m e 1 km) NÃO exclui um inimigo de tamanho
+//      humano (a caixa local dele tem ~3 m de diagonal e passa). Um corte "near_w > X m" apagaria inimigos
+//      e props visíveis sempre que a origem do mundo estivesse longe da câmera.
+//   3. Mesmo para caixas certas, distância não é dispensável: o jogo já decidiu desenhar aquilo; cenário
+//      distante é cenário visível — cortá-lo deixa buracos e céu, ao contrário do Minecraft, onde o próprio
+//      jogo deixa de desenhar os chunks além da distância. O streaming (carregamento do mundo) passa pelo
+//      "Resource Loader" do jogo e pelos uploads de textura: este corte não lhe toca — só salta draws.
+//   4. A oclusão M1, que usa a mesma maquinaria, recorta 0 draws/frame em TODOS os logs (#80, #82, #83) —
+//      sem perf_stats nunca se soube porquê. Construir um corte maior, por padrão, sobre a mesma maquinaria
+//      não provada seria imprudente.
+//
+// O QUE ESTE CORTE FAZ EM VEZ DISSO: só salta um draw quando a sua caixa PROVAVELMENTE cobre menos de N
+// pixels na tela — aí não há o que ver, qualquer que seja a distância. A prova é geométrica (a mesh está
+// dentro da caixa; se a caixa inteira projeta menos de N pixels, a mesh cobre menos de N pixels), mas só
+// vale se a caixa estiver em espaço-mundo — daí as defesas em profundidade, todas baratas:
+//   (a) só draws opacos com escrita de profundidade do passe principal da cena (as mesmas guardas da
+//       oclusão — e a caixa chega aqui via box_out, já calculada pela oclusão, sem reler vértices);
+//   (b) centro da caixa longe da origem do mundo (>= 20 m no nível 1, >= 10 m no nível 2): uma caixa em
+//       espaço local tem o centro junto da origem (o pivot do objeto), por isso fica de fora; geometria
+//       estática junto da origem também fica de fora — falso negativo seguro, só perde poupança;
+//   (c) near_w (distância ao longo da vista, em cm) acima do mesmo piso — um objeto perto nunca é cortado;
+//   (d) todos os 8 cantos à frente da câmera (w > 10, como na oclusão) e área projetada < N pixels no
+//       tamanho REAL do depth target (<= 0: a caixa está toda fora da tela, zero pixels cobertos).
+// Níveis: 1 = < 1 px, só quando o governador desceu (0,75x/0,50x); 2 = < 1 px em qualquer nível e < 2 px
+// a 0,50x. Padrão 0 = desligado. <dados>/no_pixel_cut desliga na hora, sem restart; <dados>/no_occlusion
+// e o diagnóstico NIER_NO_CULL (diag_no_cull_) também desligam (a oclusão nem entrega a caixa nesses casos).
+// Custo: uma consulta à cache da AABB + 8 projeções (dezenas de flops) por draw opaco da cena; zero leituras
+// de vértices além das que a oclusão já faz. Ganho honesto: quase zero — a < 1 px quase nada se qualifica
+// (um objeto de 2 m a 40 m tem ~26 px de altura, ~575 px² de área, a 540p; e a defesa de diagonal da AABB
+// exige 2 m, por isso só passam farrapos compridos e finos de frente, ou objetos a centenas de metros). O
+// valor real deste item é o diagnóstico pixel_dist_ (abaixo) + não apagar nada visível. Só o teste no
+// telefone mede quantos draws saem.
+bool Executor::pixel_cut(const OcclusionAabb& box) {
+    // As 8 esquinas a clip com a view-projection da cena (column-major, como em occlusion_hidden: o w é a
+    // distância ao longo da vista, em cm). Uma esquina na câmera ou atrás invalida o teste.
+    const float* m = scene_matrix_;
+    float near_w = 0.0f, min_x = 1.0f, max_x = -1.0f, min_y = 1.0f, max_y = -1.0f;
+    bool first = true;
+    for (int c = 0; c < 8; c++) {
+        const float x = c & 1 ? box.max_x : box.min_x;
+        const float y = c & 2 ? box.max_y : box.min_y;
+        const float z = c & 4 ? box.max_z : box.min_z;
+        const float w = x * m[3] + y * m[7] + z * m[11] + m[15];
+        if (!(w > 10.0f) || !std::isfinite(w)) return false;
+        const float nx = (x * m[0] + y * m[4] + z * m[8] + m[12]) / w;
+        const float ny = (x * m[1] + y * m[5] + z * m[9] + m[13]) / w;
+        if (!std::isfinite(nx) || !std::isfinite(ny)) return false;
+        if (first) {
+            near_w = w;
+            first = false;
+        } else {
+            near_w = std::min(near_w, w);
+        }
+        min_x = std::min(min_x, nx);
+        max_x = std::max(max_x, nx);
+        min_y = std::min(min_y, ny);
+        max_y = std::max(max_y, ny);
+    }
+    // Diagnóstico (sempre, mesmo com o corte desligado): em que balde de distância cai cada draw opaco da
+    // cena com AABB válida. É a resposta medida à pergunta "o que um corte por distância estilo Minecraft
+    // removeria" — vem no dump de perfil (perf_stats) como "perfil distância".
+    pixel_dist_[near_w < 1000.0f ? 0 : near_w < 3000.0f ? 1 : near_w < 6000.0f ? 2 : 3]++;
+    const int level = render_distance_level();
+    if (level <= 0 || NVN_FLAG("no_pixel_cut")) return false;
+    const int dyn = dynres_level();
+    if (level == 1 && dyn != 75 && dyn != 50) return false;  // nível 1: só com o governador em baixo
+    // Defesa (b)+(c): centro da caixa e distância longe da origem do mundo (ver o comentário acima).
+    const float ccx = (box.min_x + box.max_x) * 0.5f, ccy = (box.min_y + box.max_y) * 0.5f,
+                ccz = (box.min_z + box.max_z) * 0.5f;
+    const float min_centre = level == 1 ? 2000.0f : 1000.0f;  // cm
+    if (ccx * ccx + ccy * ccy + ccz * ccz < min_centre * min_centre) return false;
+    if (near_w < min_centre) return false;
+    // Pixels cobertos, no máximo: o retângulo NDC recortado à tela, em pixels do depth target real. Área <= 0:
+    // a caixa está toda fora da tela — zero pixels cobertos, e o viewport/scissor só podem tirar mais.
+    const Texture* dt = st_.rt.depth.get();
+    if (!dt || !dt->desc.width || !dt->desc.height) return false;
+    const float px = (std::min(max_x, 1.0f) - std::max(min_x, -1.0f)) * 0.5f * static_cast<float>(dt->desc.width);
+    const float py = (std::min(max_y, 1.0f) - std::max(min_y, -1.0f)) * 0.5f * static_cast<float>(dt->desc.height);
+    const float area = px * py;
+    const float max_px = level == 1 ? 1.0f : (dyn == 50 ? 2.0f : 1.0f);
+    if (!(area < max_px)) return false;
+    pixel_cut_frame_++;
+    skip_draw(14);  // (pixel)
+    g_drop_stats.pixel_culled.fetch_add(1, std::memory_order_relaxed);
+    if (frame_ == trace_frame_)
+        NVN_LOG("F   draw skipped: pixel cut (%.2f px, %.0f cm)\n", area, near_w);
+    return true;
+}
+
 void Executor::clear_depth_stencil(const cmd::ClearDepthStencil& c) {
     repeat_seen_.clear();
     Texture* t = st_.rt.depth;
@@ -6819,6 +7032,15 @@ void Executor::clear_depth_stencil(const cmd::ClearDepthStencil& c) {
         touch_targets();    // para t->aspect (y lo que haría el pase)
         if (!t->image) return;
     } else if (!ensure_render_pass() || !t->image) {
+        return;
+    }
+    // Half-rate shadows (shadow_half_rate): on the frames whose shadow draws are skipped, the map keeps the previous
+    // frame's content — so its clear is dropped too, together with any deferred clear still pending for it (a clear
+    // from a frame with no shadow draws). Without this the deferred clear would flush when the main pass samples the
+    // map and the shadows would blink off every other frame. At this point the image exists (touch_targets /
+    // ensure_render_pass above), so shadow_pass() sees the real layer count.
+    if (shadow_pass() && shadow_half_skip()) {
+        drop_pending_clears(t);
         return;
     }
     VkImageAspectFlags aspect = 0;
@@ -8855,7 +9077,15 @@ void Executor::draw(const cmd::Draw& in) {
         if (tiny_cut_frame_)  // (O7) uma linha por frame com quantos foram cortados (só quando há cortes)
             NVN_LOG("tiny cut (DR 0,50x): %llu draws de menos de 24 índices saltados no frame %llu\n",
                     static_cast<unsigned long long>(tiny_cut_frame_), static_cast<unsigned long long>(draw_frame_));
-        draw_frame_ = frame_, frame_draw_ = 0, tiny_cut_frame_ = 0;
+        if (pixel_cut_frame_)  // (O8) idem para o pixel cut (só quando há cortes e o nível está ligado)
+            NVN_LOG("pixel cut (render_distance): %llu draws de menos de %s saltados no frame %llu\n",
+                    static_cast<unsigned long long>(pixel_cut_frame_),
+                    dynres_level() == 50 && render_distance_level() == 2 ? "2 px" : "1 px",
+                    static_cast<unsigned long long>(draw_frame_));
+        if (shadow_half_frame_)  // (meia taxa) uma linha por frame com quantos draws da sombra foram saltados
+            NVN_LOG("shadow half-rate: %llu draws do mapa de sombras saltados no frame %llu (mapa do frame anterior)\n",
+                    static_cast<unsigned long long>(shadow_half_frame_), static_cast<unsigned long long>(draw_frame_));
+        draw_frame_ = frame_, frame_draw_ = 0, tiny_cut_frame_ = 0, pixel_cut_frame_ = 0, shadow_half_frame_ = 0;
     } else frame_draw_++;
     diag_no_cull_ = NVN_FLAG("no_cull") || (frame_draw_ >= cull_range_a_.load(std::memory_order_relaxed) &&
                                             frame_draw_ < cull_range_b_.load(std::memory_order_relaxed)) ||
@@ -8885,17 +9115,35 @@ void Executor::draw(const cmd::Draw& in) {
         }
     }
     const VkContext& context = *vk();
-    // Shadows off: the menu's no_shadows, or the dynamic resolution governor at 0.50x (adaptive, temporary:
-    // while the GPU/heat can't keep up, the shadow maps aren't drawn at all — and the sampler above reads
-    // them as lit, so nothing goes black). The menu's setting is untouched; this only adds to it while active.
-    const bool shadows_off = NVN_FLAG("no_shadows") || dynres_level() == 50;
+    // Shadows off: the menu's no_shadows, the dynamic resolution governor at 0.50x, or (shadow_off_75, mhr.ini)
+    // at 0.75x (adaptive, temporary: while the GPU/heat can't keep up, the shadow maps aren't drawn at all — and
+    // the sampler above reads them as lit, so nothing goes black). The menu's setting is untouched; this only adds
+    // to it while active.
+    const bool shadows_off = NVN_FLAG("no_shadows") || dynres_level() == 50 ||
+                             (NVN_FLAG("shadow_off_75") && dynres_level() == 75);
     if (shadow_pass() && shadows_off) {
         if (!shadow_skip_logged_) {
             shadow_skip_logged_ = true;
             NVN_LOG("shadows off (%s): skipping shadow map draws (%ux%u, %u layers)\n",
-                    dynres_level() == 50 ? "resolução dinâmica 0,50x, temporário" : "<datos>/no_shadows",
+                    dynres_level() == 50   ? "resolução dinâmica 0,50x, temporário"
+                    : dynres_level() == 75 ? "resolução dinâmica 0,75x (shadow_off_75), temporário"
+                                           : "<datos>/no_shadows",
                     st_.rt.depth->desc.width, st_.rt.depth->desc.height, st_.rt.depth->layers);
         }
+        return;
+    }
+    // Half-rate shadows (shadow_half_rate, mhr.ini): the shadow map is only redrawn on even frames; on odd ones its
+    // draws are skipped and the main pass samples the previous frame's map (1 frame old, ~33-50 ms at 20-30 fps —
+    // moving objects' shadows lag one frame, imperceptible in practice). The sampler is untouched: with shadows on
+    // it samples the map normally. The map's clear is dropped on the same frames (clear_depth_stencil): without that
+    // the deferred clear would flush when the map is sampled and the shadows would blink off every other frame.
+    if (shadow_pass() && shadow_half_skip()) {
+        if (!shadow_half_logged_) {
+            shadow_half_logged_ = true;
+            NVN_LOG("shadow half-rate: skipping shadow map draws on odd frames (%ux%u, %u layers), main pass samples the previous frame's map\n",
+                    st_.rt.depth->desc.width, st_.rt.depth->desc.height, st_.rt.depth->layers);
+        }
+        shadow_half_frame_++;
         return;
     }
     // Oclusión por la profundidad del frame anterior (M1, 2026-12-05): un draw opaco del pase principal cuya caja
@@ -8903,7 +9151,8 @@ void Executor::draw(const cmd::Draw& in) {
     // el HSR del Mali no puede ahorrar (los fragmentos sí los mata gratis, la llamada y los vértices no). Va aquí,
     // después de identificar la escena y antes de subir índices y de crear la pipeline: lo que se recorta no
     // cuesta nada. <datos>/no_occlusion lo apaga.
-    if (occlusion_hidden(in)) {
+    const OcclusionAabb* occl_box = nullptr;  // (O8) a caixa válida, se a oclusão a calculou: o pixel cut reutiliza-a
+    if (occlusion_hidden(in, &occl_box)) {
         skip_draw(12);  // (occl)
         g_drop_stats.occlusion_culled.fetch_add(1, std::memory_order_relaxed);
         if (frame_ == trace_frame_) NVN_LOG("F   draw skipped: occluded by the previous frame's depth\n");
@@ -8923,6 +9172,12 @@ void Executor::draw(const cmd::Draw& in) {
         skip_draw(13);  // (tiny)
         return;
     }
+    // O8 (2026-12-06): pixel cut — um draw opaco da cena cuja caixa cobre menos de N pixels na tela não se vê
+    // (ver pixel_cut(), a seguir a occlusion_aabb, com o veredito da auditoria: NÃO há corte por distância
+    // seguro neste port). Só corre quando a oclusão calculou a caixa (occl_box): sem ela não há prova nenhuma
+    // e o draw passa como sempre. Chave no mhr.ini: render_distance = 0/1/2 (padrão 0, desligado);
+    // <datos>/no_pixel_cut desliga na hora.
+    if (occl_box && pixel_cut(*occl_box)) return;
     cmd::Draw d = in;
     if (d.indirect) note_read(4, d.indirect, 20);
     // Argumentos escritos por la GPU (p. ej. el geometry shader del pre-pase de NieR compacta los triángulos
@@ -10131,10 +10386,11 @@ void Executor::draw(const cmd::Draw& in) {
     }
     if (draws_ % 5000 == 0 && NVN_FLAG("verbose_log"))
     {
-        static const char* const kWhy[14] = {"tess", "multi", "absurd_ind", "absurd_dir", "no_vs", "bindless", "pass",
-                                             "pipeline", "set", "count_set", "gpu_data", "indices", "occl", "tiny"};
+        static const char* const kWhy[15] = {"tess", "multi", "absurd_ind", "absurd_dir", "no_vs", "bindless", "pass",
+                                             "pipeline", "set", "count_set", "gpu_data", "indices", "occl", "tiny",
+                                             "pixel"};
         std::string why;
-        for (int k = 0; k < 14; k++)
+        for (int k = 0; k < 15; k++)
             if (skipped_why_[k]) why += std::string(why.empty() ? "" : ", ") + kWhy[k] + " " + std::to_string(skipped_why_[k]);
         NVN_LOG("%llu draws (%llu sin dibujar%s%s), %zu pipelines\n", static_cast<unsigned long long>(draws_),
                 static_cast<unsigned long long>(skipped_draws_), why.empty() ? "" : ": ", why.c_str(), pipelines_.size());
@@ -12701,6 +12957,7 @@ void Executor::save_pipeline_records() {
     std::thread([this] {
         // Lo crea NvnSubmit (nice -10, ver kSubmitNice): unos KB a la SD, por debajo de los hilos del juego.
         setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 19);
+        pin_background_thread();  // (2026-12-06) núcleos pequeños: lo crea NvnSubmit, en los grandes
         std::vector<PipelineRecord> batch;
         {
             std::lock_guard lock(records_mutex_);
@@ -12752,6 +13009,7 @@ void Executor::save_recent_pipelines() {
     recent_writing_.store(true, std::memory_order_relaxed);
     std::thread([this, hashes = std::move(hashes)]() mutable {
         setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 19);
+        pin_background_thread();  // (2026-12-06) núcleos pequeños: lo crea NvnSubmit, en los grandes
         {
             std::lock_guard lock(records_mutex_);
             std::unordered_set<uint64_t> seen(hashes.begin(), hashes.end());
@@ -13089,6 +13347,22 @@ void Executor::profile_frame() {
         }
         memset(occl_why_, 0, sizeof occl_why_);
     }
+    {  // (O8) em que balde de distância cai cada draw opaco da cena com AABB válida (por frame, no período):
+       // a resposta medida à pergunta "o que um corte por distância estilo Minecraft removeria". Só conta
+       // draws que passaram as guardas da oclusão (opacos, com profundidade, do passe principal) — o resto
+       // nunca seria cortável por distância. Se quase tudo estiver a < 10 m, não há nada longe para cortar.
+        uint64_t dist_total = 0;
+        for (int k = 0; k < 4; k++) dist_total += pixel_dist_[k];
+        if (dist_total)
+            NVN_LOG("perfil distância (por frame, draws opacos da cena com AABB válida): %llu draws, <10 m %llu, "
+                    "10-30 m %llu, 30-60 m %llu, >60 m %llu\n",
+                    static_cast<unsigned long long>(dist_total / std::max<uint64_t>(period, 1)),
+                    static_cast<unsigned long long>(pixel_dist_[0] / std::max<uint64_t>(period, 1)),
+                    static_cast<unsigned long long>(pixel_dist_[1] / std::max<uint64_t>(period, 1)),
+                    static_cast<unsigned long long>(pixel_dist_[2] / std::max<uint64_t>(period, 1)),
+                    static_cast<unsigned long long>(pixel_dist_[3] / std::max<uint64_t>(period, 1)));
+        memset(pixel_dist_, 0, sizeof pixel_dist_);
+    }
     repeat_early_ = repeat_skipped_ = repeat_mismatch_ = 0;
     dup_total_ = dup_draws_ = dup_idle_ = dup_indices_ = 0;
     NVN_LOG("perfil compute: %.1f dispatches y %.1f esperas por write-back por frame; lecturas de lo escrito: vértices %llu, "
@@ -13102,7 +13376,8 @@ void Executor::profile_frame() {
             (unsigned long long)prof_audit_changes_,
             prof_full_hash_bytes_ / double(period) / 1048576.0, (unsigned long long)prof_watched_textures_);
     prof_audit_changes_ = prof_full_hash_bytes_ = 0;
-    if (prof_deswizzle_cache_hits_ || prof_deswizzle_cache_miss_) {
+    if (prof_deswizzle_cache_hits_ || prof_deswizzle_cache_miss_ || prof_disk_deswizzle_hits_ ||
+        prof_disk_deswizzle_stored_) {
         size_t cache_entries = 0;
         unsigned long long cache_mb = 0;
         {
@@ -13110,15 +13385,26 @@ void Executor::profile_frame() {
             cache_entries = deswizzle_cache_.size();
             cache_mb = deswizzle_cache_bytes_ >> 20;
         }
+        const deswizzle_disk::Stats dstats = deswizzle_disk::stats();
         NVN_LOG("perfil deswizzle: %llu levels da caché (%llu MB), %llu deswizzleados (%llu MB); caché %zu entradas, "
-                "%llu MB\n",
+                "%llu MB; disco: %llu acertos (%llu MB), %llu falhanços, %llu guardados, %zu ficheiros, %llu MB, "
+                "%llu despejados (%llu MB), %llu estragados, %llu descartados (fila cheia)\n",
                 (unsigned long long)prof_deswizzle_cache_hits_,
                 (unsigned long long)(prof_deswizzle_cache_hit_bytes_ >> 20),
                 (unsigned long long)prof_deswizzle_cache_miss_,
-                (unsigned long long)(prof_deswizzle_cache_miss_bytes_ >> 20), cache_entries, cache_mb);
+                (unsigned long long)(prof_deswizzle_cache_miss_bytes_ >> 20), cache_entries, cache_mb,
+                (unsigned long long)prof_disk_deswizzle_hits_,
+                (unsigned long long)(prof_disk_deswizzle_hit_bytes_ >> 20),
+                (unsigned long long)prof_disk_deswizzle_miss_,
+                (unsigned long long)prof_disk_deswizzle_stored_, dstats.files,
+                (unsigned long long)(dstats.bytes >> 20), (unsigned long long)dstats.evicted,
+                (unsigned long long)(dstats.evicted_bytes >> 20), (unsigned long long)dstats.corrupt,
+                (unsigned long long)dstats.dropped);
     }
     prof_deswizzle_cache_hits_ = prof_deswizzle_cache_hit_bytes_ = prof_deswizzle_cache_miss_ =
         prof_deswizzle_cache_miss_bytes_ = 0;
+    prof_disk_deswizzle_hits_ = prof_disk_deswizzle_hit_bytes_ = prof_disk_deswizzle_miss_ =
+        prof_disk_deswizzle_miss_bytes_ = prof_disk_deswizzle_stored_ = 0;
     if (prof_astc_encoded_ || prof_astc_cached_ || prof_astc_empty_ || prof_astc_direct_ || prof_astc_deferred_ || prof_astc_applied_ ||
         prof_astc_gpu_)
         NVN_LOG("perfil astc: %llu levels encoded, %llu from the cache, %llu converted directly, %llu empty (not streamed in yet); "
@@ -13425,7 +13711,7 @@ void Executor::live_diagnosis() {
     if (!log_now) return;
     diag_at_ = now;
     std::string why;
-    for (int k = 0; k < 14; k++) {
+    for (int k = 0; k < 15; k++) {
         if (const uint64_t n = skipped_why_[k] - diag_why_[k])
             why += std::string(why.empty() ? "" : ", ") + kSkipWhy[k] + " " + std::to_string(n);
         diag_why_[k] = skipped_why_[k];

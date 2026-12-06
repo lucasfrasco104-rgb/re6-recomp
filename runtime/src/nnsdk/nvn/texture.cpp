@@ -3,6 +3,7 @@
 // hacen falta; aquí solo se guarda la descripción y dónde están los texels en memoria del juego.
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #include <memory>
@@ -15,6 +16,7 @@
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/objects.h"
 #include "nnsdk/nvn/texture_region.h"
+#include "nnsdk/nvn/texture_view.h"
 
 using nvn::SamplerDesc;
 using nvn::TextureDesc;
@@ -58,6 +60,25 @@ int storage_class_of(const TextureDesc& d, bool raw = false) {
     if (raw || !(d.flags & kTextureFlagCompressible) || d.samples > 1 || d.target == kTargetBuffer) return kStorageClassBlockLinear;
     const auto* fmt = format_info(d.format);
     return fmt && fmt->block == 1 && fmt->bytes ? kStorageClassNativeImage : kStorageClassBlockLinear;
+}
+
+// Shadow maps at reduced resolution (mhr.ini: shadow_scale = 2 or 4; default 1 = the size the game asked for).
+// Read once per process: the size is fixed when the texture is created, so a mid-session change could only apply to
+// maps created after it — restart to change it. <datos>/shadow_scale_2 / shadow_scale_4 (empty files) work too,
+// for adb. Anything but 2 or 4 is 1.
+int shadow_scale() {
+    static const int scale = [] {
+        const auto values = nnsdk::ini::read();
+        const auto it = values.find("shadow_scale");
+        int s = 1;
+        if (it != values.end()) s = atoi(it->second.c_str());
+        else if (!access((nnsdk::ini::data_dir() + "/shadow_scale_4").c_str(), F_OK)) s = 4;
+        else if (!access((nnsdk::ini::data_dir() + "/shadow_scale_2").c_str(), F_OK)) s = 2;
+        if (s != 2 && s != 4) s = 1;
+        if (s != 1) NVN_LOG("shadow_scale: mapas de sombra a 1/%d da resolução\n", s);
+        return s;
+    }();
+    return scale;
 }
 
 // Nivel y capa que nombra una vista (lo que no fija, el primero).
@@ -480,12 +501,46 @@ nvn::Boolean nvnTextureInitialize(void* texture, const TextureDesc* b) {
     }
     nvn::Texture t;
     t.serial = nvn::next_texture_serial();
-    t.desc = *b;
+    // Shadow maps at reduced resolution (shadow_scale, mhr.ini): the game decides the size, and the port only ever
+    // sees a shadow map bound as a depth target with no colour (shadow_pass, executor.cpp) — cascades (2D array, one
+    // cascade per layer) and point-light cubemaps. Halving the desc HERE keeps game and port consistent, because the
+    // game reads the size back from this same desc for its viewport, its PCF texel size and its copies: the VkImage,
+    // the framebuffer, the viewport and the sampling all see the smaller map. The pool reservation is untouched (the
+    // game sized it from the builder before Initialize, and only the first quarter is used now), and the layout below
+    // is computed from the halved desc so uploads/copies stay consistent with it. Identification is kept tight on
+    // purpose — depth format + layered target + square + 1 mip, and the halved size at least 64 — and every decision
+    // is logged, so the phone test shows exactly what matched. What this cannot see: a layered depth texture bound
+    // TOGETHER with colour targets (not a shadow pass) would render its colour clipped to the smaller framebuffer —
+    // hence the tripwire in ensure_render_pass, and the default (scale 1) changes nothing.
+    TextureDesc desc = *b;
+    if (const int scale = shadow_scale(); scale > 1) {
+        const nvn::FormatInfo* fi = nvn::format_info(b->format);
+        const bool depth_fmt = fi && nvn::is_depth_format(fi->vk);
+        const bool layered = b->target == nvn::kTarget2DArray || b->target == nvn::kTargetCube ||
+                             b->target == nvn::kTargetCubeArray || b->target == nvn::kTarget2DMultisampleArray;
+        const int layers = b->target == nvn::kTargetCube ? 6 : layered ? std::max(b->depth, 1) : 1;
+        if (depth_fmt && layers > 1) {
+            if (b->width == b->height && b->levels == 1 && b->width % scale == 0 && b->width / scale >= 64) {
+                NVN_LOG("shadow_scale: mapa de sombras %dx%d %s (%d camadas) -> %dx%d\n", b->width, b->height,
+                        fi->name, layers, b->width / scale, b->height / scale);
+                desc.width /= scale;
+                desc.height /= scale;
+                t.shadow_scaled = true;
+            } else {
+                static int skipped = 0;  // (candidatos que não cumprem o critério estreito: ver no log o que são)
+                if (skipped++ < 8)
+                    NVN_LOG("shadow_scale: textura de profundidade em camadas NÃO reduzida: %dx%d %s target %d "
+                            "níveis %d (%d camadas)\n",
+                            b->width, b->height, fi->name, b->target, b->levels, layers);
+            }
+        }
+    }
+    t.desc = desc;
     if (!t.desc.has_packaged_layout) memset(t.desc.packaged_layout, 0, sizeof t.desc.packaged_layout);
     if (!nvn::format_info(b->format) || !nvn::format_info(b->format)->bytes)
         NVN_LOG("textura con formato 0x%x sin mapear: %dx%dx%d target %d niveles %d flags 0x%x\n", b->format, b->width,
                 b->height, b->depth, b->target, b->levels, b->flags);
-    t.layout = layout_of(*b);
+    t.layout = layout_of(t.desc);
     if (b->flags & 0x20) {  // DEPURACIÓN: texturas sparse (streaming): ¿cómo las crea y re-crea?
         static int logged = 0;
         if (logged++ < 200)

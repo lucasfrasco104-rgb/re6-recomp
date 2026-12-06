@@ -441,7 +441,8 @@ DynamicResolution g_dynres;
 // load down the way a resolution drop would, without touching a target: 0.75x caps the game at 30 fps (with
 // 60 fps on it asks for 60 and the GPU, at ~35 ms a frame, can't keep up) and uses smaller vertex-cache
 // generations (less to re-copy at each rotation); 0.50x also turns the shadows off until it recovers (the
-// shadow pass doubles the draw calls, and the executor can skip it live). Hysteresis, as in the approved
+// shadow pass doubles the draw calls, and the executor can skip it live) — and with shadow_off_75 (mhr.ini)
+// 0.75x turns them off too. Hysteresis, as in the approved
 // mockup: down to 0.75x below 25 fps for 5 s, to 0.50x below 20 fps for 5 s; up one level only above 28 fps
 // for 10 s. Heat (Android thermal headroom) forces the same steps down. Loading screens don't count: the
 // game asks for 60 fps there and the GPU is busy with the load, not the scene.
@@ -478,7 +479,31 @@ volatile float* game_quality_rate() {
 // a 360 já não há para onde baixar. O menu continua a mandar no arranque a seguir a esse — a
 // resolução do menu só vale no próximo arranque de qualquer forma (SettingsMenu.java: "The
 // resolution takes effect on the next start").
+// 2026-12-06 (perf-resolução): o pedido sai aos 30 s a 0,50x, não 60 — no log #83 a sessão
+// congelou com ~40 s no piso e o pedido nunca chegou a sair. E a base que o governador lê para
+// escolher o degrau é a real deste arranque (<datos>/dynres_base, escrito por apply_re6_display),
+// não só as flags do menu: sem isto, um arranque já a 360p por marcador (menu ainda a 540p) pedia
+// 360p outra vez em todas as sessões sem nunca chegar ao "não há degrau abaixo".
+// Travamento manual, mhr.ini `dynres_level = 50/75/100` (manual_dynres_level, abaixo): trava o nível
+// e desliga o automático enquanto a linha lá estiver — a pastilha do HUD, os cortes do executor e o
+// cap de 30 fps seguem o nível como sempre, porque todos leem g_dynres_level. Tirar a linha devolve
+// o controlo ao governador. Não há UI para isto: é um ajuste manual para testar ou para um telefone
+// que o automático não acerta.
 int base_lines() {
+    // A base real deste arranque: apply_re6_display() (re6_display.cpp) escreve <datos>/dynres_base
+    // em todos os arranques (as flags do menu, ou o marcador que ele consumiu). Sem isto, um arranque
+    // já a 360p por marcador (menu ainda a 540p) lia 540 das flags e pedia 360p outra vez em todas as
+    // sessões, sem nunca chegar ao "não há degrau abaixo" — o pedido repetia-se e o log mentia
+    // ("próximo arranque a 360p" quando já estava a 360p). Ficheiro em falta ou inválido: as flags.
+    const char* data = getenv("NIER_DATA");
+    const std::string path = std::string(data ? data : ".") + "/dynres_base";
+    if (FILE* f = fopen(path.c_str(), "r")) {
+        int lines = 0;
+        const bool ok = fscanf(f, "%d", &lines) == 1 &&
+                        (lines == 360 || lines == 540 || lines == 720 || lines == 900 || lines == 1080);
+        fclose(f);
+        if (ok) return lines;
+    }
     if (NVN_FLAG("resolution_1080")) return 1080;
     if (NVN_FLAG("resolution_900")) return 900;
     if (NVN_FLAG("resolution_540")) return 540;
@@ -498,13 +523,39 @@ bool write_dynres_next(int lines) {
 }
 void clear_dynres_next() { remove(dynres_next_path().c_str()); }
 
+// Travamento manual do nível, mhr.ini `dynres_level = 50/75/100` (lido uma vez por janela de 1 s,
+// no governor_re6; o ficheiro tem poucas centenas de bytes e a thread "Interruptores" já o relê uma
+// vez por segundo). Devolve o nível travado, 0 para automático (linha em falta, 0, ou lixo
+// não-numérico) ou -1 para um valor presente mas inválido (o governador ignora-o e loga uma vez).
+// Só 50/75/100: são os únicos níveis que o executor e o HUD conhecem (dynres_level() == 75/50 em
+// executor.cpp, picture_filter.cpp e hud.cpp) — um nível intermédio como 60 precisaria de definir os
+// seus cortes em todos esses sítios, e o log #83 não dá motivo para isso (a 0,75x e a 0,50x o fps
+// não recuperou em nenhum dos dois: o gargalo do fim da sessão é CPU no submit, não carga de
+// render). O menu preserva a linha quando regrava o mhr.ini (Ini.java lê todas as linhas para o
+// mapa); "Restore defaults" apaga o mhr.ini e com ele o travamento, como esperado.
+int manual_dynres_level() {
+    const float v = ::nnsdk::ini::number("dynres_level");
+    if (v == 50.0f || v == 75.0f || v == 100.0f) return static_cast<int>(v);
+    if (v == 0.0f) return 0;
+    return -1;
+}
+
 // The RE6 governor: 1-second windows of presents (this runs once per present). Loading screens don't count.
 // Down to 0.75x below 25 fps for 5 s, to 0.50x below 20 fps for 5 s; up one level only above 28 fps for 10 s.
 // Heat (thermal headroom >= 80% / 95% for 5 s) forces the same steps down; below 60% it stops forcing.
+// Manual lock, mhr.ini `dynres_level` (manual_dynres_level, above): the level is forced and the
+// automatic counters and the next-boot request don't run while it holds. Removing the line hands
+// control back to the governor, from the forced level.
 static void governor_re6(bool loading) {
     static auto window_start = std::chrono::steady_clock::now();
     static int window_frames = 0;
     static int slow25 = 0, slow20 = 0, fast28 = 0, hot80 = 0, hot95 = 0;
+    // Prompt 3 — o pedido do próximo arranque: contadores e estado do marcador (aqui em cima para o
+    // travamento manual os poder zerar ao entrar; antes viviam no fim da função).
+    static int at50 = 0, at100 = 0, marker_lines = 0;
+    static bool marker_written = false, logged_no_step = false;
+    static int manual_logged = 0;            // the manual level last logged (0: automatic / none)
+    static bool manual_bad_logged = false;   // an invalid dynres_level was already logged once
     window_frames++;
     const auto now = std::chrono::steady_clock::now();
     if (now - window_start < std::chrono::seconds(1)) return;
@@ -528,6 +579,37 @@ static void governor_re6(bool loading) {
         level = 100;  // just turned on: full quality until the first slow window
         g_dynres_level.store(100, std::memory_order_relaxed);
     }
+    // Travamento manual (mhr.ini `dynres_level`): o nível é forçado — a pastilha do HUD, os cortes
+    // do executor e o cap de 30 fps seguem o nível como sempre, porque todos leem g_dynres_level. Os
+    // contadores automáticos param, e nenhum pedido de próximo arranque é escrito nem cancelado
+    // enquanto o utilizador segura o nível: o marcador é a decisão automática do governador, e um
+    // nível forçado é a do utilizador. Tirar a linha devolve o controlo ao governador a partir do
+    // nível forçado (os contadores foram zerados ao travar, por isso o automático recomeça do zero).
+    const int manual = manual_dynres_level();
+    if (manual == -1) {
+        if (!manual_bad_logged) {
+            manual_bad_logged = true;
+            NVN_LOG("resolução dinâmica RE6: dynres_level inválido no mhr.ini (só 50, 75 ou 100): automático\n");
+        }
+    } else {
+        manual_bad_logged = false;
+        if (manual != 0) {
+            if (level != manual) {
+                g_dynres_level.store(manual, std::memory_order_relaxed);
+                slow25 = slow20 = fast28 = hot80 = hot95 = 0;
+                at50 = at100 = 0;
+                NVN_LOG("resolução dinâmica RE6: nível manual dynres_level=%d (travado; o governador automático não mexe)\n",
+                        manual);
+            }
+            manual_logged = manual;
+            g_dynres_fps_cap.store(manual != 100 && fps_cap() > 30 ? 30 : 0, std::memory_order_relaxed);
+            return;
+        }
+    }
+    if (manual_logged != 0) {
+        NVN_LOG("resolução dinâmica RE6: dynres_level removido, de volta ao automático (nível %.2fx)\n", level / 100.0);
+        manual_logged = 0;
+    }
     int want = level;
     const char* why = nullptr;
     if (slow20 >= 5 || hot95 >= 5) {
@@ -549,25 +631,27 @@ static void governor_re6(bool loading) {
     // (with no menu cap, or a 30 cap, the game already targets 30 in play; capping would only slow the loads).
     const int final_level = g_dynres_level.load(std::memory_order_relaxed);
     g_dynres_fps_cap.store(final_level != 100 && fps_cap() > 30 ? 30 : 0, std::memory_order_relaxed);
-    // Prompt 3 — resolução de verdade, no próximo arranque: 60 s seguidos de jogo a 0,50x pedem um
+    // Prompt 3 — resolução de verdade, no próximo arranque: 30 s seguidos de jogo a 0,50x pedem um
     // degrau abaixo (<datos>/dynres_next); 120 s seguidos de volta a 1,00x cancelam o pedido. Só
     // janelas de jogo contam (as de loading já voltaram acima), e só se escreve uma vez por sessão.
-    static int at50 = 0, at100 = 0, marker_lines = 0;
-    static bool marker_written = false, logged_no_step = false;
+    // 30 s, não 60: no log #83 a sessão congelou com ~40 s a 0,50x e o pedido nunca chegou a sair —
+    // o marcador só ajuda o próximo arranque se disparar antes de a sessão morrer. 30 janelas
+    // seguidas no piso continua a ser um sinal forte (qualquer janela a 0,75x/1,00x zera o contador),
+    // e o cancelamento a 120 s continua a proteger a recuperação.
     if (final_level == 50) {
         at50++;
         at100 = 0;
-        if (at50 >= 60 && !marker_written) {
+        if (at50 >= 30 && !marker_written) {
             const int base = base_lines();
             const int next = base > 540 ? 540 : base == 540 ? 360 : 0;
             if (next > 0 && write_dynres_next(next)) {
                 marker_written = true;
                 marker_lines = next;
-                NVN_LOG("resolução dinâmica RE6: 0,50x há 60 s, próximo arranque a %dp (pedido em <datos>/dynres_next)\n",
+                NVN_LOG("resolução dinâmica RE6: 0,50x há 30 s, próximo arranque a %dp (pedido em <datos>/dynres_next)\n",
                         next);
             } else if (next == 0 && !logged_no_step) {
                 logged_no_step = true;
-                NVN_LOG("resolução dinâmica RE6: 0,50x há 60 s, já está a 360p: não há degrau abaixo\n");
+                NVN_LOG("resolução dinâmica RE6: 0,50x há 30 s, já está a 360p: não há degrau abaixo\n");
             }
         }
     } else if (final_level == 100) {
@@ -712,6 +796,7 @@ void log_pace(const nvn::Window& w) {
     const uint64_t draws = take(d.draws);  // (2026-12-05) draws por frame: el dato que faltaba para evaluar la oclusión
     const uint64_t multi_exploded = take(d.multi_exploded);  // (2026-12-05, M2) llamadas vkCmdDraw* de multi-draws explotados por frame
     const uint64_t occluded = take(d.occlusion_culled);  // (2026-12-05, M1) draws saltados por la oclusión por frame
+    const uint64_t pixel_cut = take(d.pixel_culled);  // (2026-12-06, O8) draws saltados por el pixel cut por frame
     const uint64_t pipeline_wait = take(d.pipeline_wait_ns);
     const uint64_t known = take(d.pipelines_known), known_ns = take(d.pipelines_known_ns);
     const uint64_t translated = take(d.translated_live), translated_ns = take(d.translated_live_ns);
@@ -731,7 +816,7 @@ void log_pace(const nvn::Window& w) {
             ? nvn::dynres_level() / 100.0 : static_cast<double>(kRates[g_dynres.level]);
         NVN_LOG("ritmo: %.1f fps, %llu frames de más de 40 ms (el peor %.0f ms), intervalo %d, resolución x%.3f (%llu cambios); "
                 "GPU del juego %.1f ms (peor "
-                "%.1f), GPU working %.1f ms/frame; ejecutor %.1f ms/frame (peor %.1f, %.1f esperando a la GPU), %llu draws/frame (%llu llamadas de multi-draw explotadas, %llu ocluidos/frame); pipelines en NvnSubmit %llu (%.0f ms), "
+                "%.1f), GPU working %.1f ms/frame; ejecutor %.1f ms/frame (peor %.1f, %.1f esperando a la GPU), %llu draws/frame (%llu llamadas de multi-draw explotadas, %llu ocluidos/frame, %llu pixel/frame); pipelines en NvnSubmit %llu (%.0f ms), "
                 "en segundo plano %llu (%.1f ms esperando pipelines), %llu draws omitidos por traducción, registradas %llu (%.0f ms); traducciones en NvnSubmit %llu (%.0f ms), precargadas %llu "
                 "(%.0f ms)\n",
                 frames / secs, static_cast<unsigned long long>(slow), worst_ns / 1e6, w.present_interval, shown_rate,
@@ -742,6 +827,7 @@ void log_pace(const nvn::Window& w) {
                 static_cast<unsigned long long>(draws / std::max<uint64_t>(frames, 1)),
                 static_cast<unsigned long long>(multi_exploded / std::max<uint64_t>(frames, 1)),
                 static_cast<unsigned long long>(occluded / std::max<uint64_t>(frames, 1)),
+                static_cast<unsigned long long>(pixel_cut / std::max<uint64_t>(frames, 1)),
                 static_cast<unsigned long long>(live), live_ns / 1e6,
                 static_cast<unsigned long long>(async), pipeline_wait / 1e6, static_cast<unsigned long long>(skipped),
                 static_cast<unsigned long long>(known), known_ns / 1e6, static_cast<unsigned long long>(translated), translated_ns / 1e6, static_cast<unsigned long long>(prefetched),

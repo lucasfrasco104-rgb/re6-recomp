@@ -1,6 +1,7 @@
 #include "nnsdk/nvn/driver_pipeline_cache.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/nvn.h"
+#include "nnsdk/nvn/commands.h"  // pin_background_thread
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -162,8 +163,12 @@ void DriverPipelineCache::save(uint64_t frame, bool force) {
     const uint32_t version = vk()->props.driverVersion;
     std::thread([this, device, cache, fresh, snapshot, version] {
         pthread_setname_np(pthread_self(), "GuardaPipelines");
-        // Lo crea NvnSubmit (presenta y llama a profile_frame): hereda su nice -10 (kSubmitNice) y su máscara de núcleos
-        // grandes (esta la devuelve os.cpp en la revisión de cada segundo). Para leer la caché, como un hilo del juego.
+        // (2026-12-06) Slow cores, like the other background writers: NvnSubmit creates it and it inherited
+        // its big-core mask (the 1 s sweep in os.cpp only ever returned it to `all`, big cores included).
+        // The nice stays 0 for the driver read below — the warm-up merge waits behind that shared lock —
+        // and drops to 19 for the SD write, as before.
+        pin_background_thread();
+        // Lo crea NvnSubmit (presenta y llama a profile_frame): hereda su nice -10 (kSubmitNice). Para leer la caché, como un hilo del juego.
         setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 0);
         const auto start = std::chrono::steady_clock::now();
         std::vector<uint8_t> data;

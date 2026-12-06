@@ -676,12 +676,14 @@ private:
         };
         Chip chips[9];
         int nchips = 0;
-        // La resolución dinámica (window.cpp, dynres_re6): a qué nivel va el juego. A 0,50x las sombras están
-        // apagadas, y la pastilla lo avisa en ámbar (antes era la línea "DR 0,50X SEM SOMBRAS").
+        // La resolución dinámica (window.cpp, dynres_re6): a qué nivel va el juego. Con las sombras apagadas
+        // (0,50x siempre; 0,75x con shadow_off_75, mhr.ini) la pastilla lo avisa en ámbar (antes era la línea
+        // "DR 0,50X SEM SOMBRAS").
         if (const int level = nvn::dynres_level(); level == 75 || level == 50) {
+            const bool shadows_off = level == 50 || NVN_FLAG("shadow_off_75");
             snprintf(chips[nchips].label, sizeof chips[0].label, "DR");
             snprintf(chips[nchips].value, sizeof chips[0].value, level == 50 ? "0.50x" : "0.75x");
-            chips[nchips].alert = level == 50 ? 1 : 0;
+            chips[nchips].alert = shadows_off ? 1 : 0;
             nchips++;
         }
         if (!NVN_FLAG("no_hud_frametime")) {
