@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compiles the APK (start screen in Java + NativeActivity with libnier.so and libnnsdk.so) into build/RE6-Recomp.apk.
+# Compiles the APK (start screen in Java + NativeActivity with libnier.so and libnnsdk.so) into build/RE6-Recomp-v0.3.0.apk.
 # Needs: Android SDK with NDK 28.2.13676358, build-tools 35.0.0 and platform android-33; a JDK (11+); cmake; python3;
 # zip. Run tools/setup.sh once first (third-party sources).
 #
@@ -27,7 +27,7 @@ else
   BUILD_TYPE=RelWithDebInfo BUILD="$ROOT/build/android" DEBUG_FLAG="--debug-mode"
 fi
 STAGE="$ROOT/build/apk"
-APK="${APK_OUT:-$ROOT/build/RE6-Recomp.apk}"
+APK="${APK_OUT:-$ROOT/build/RE6-Recomp-v0.3.0.apk}"
 PACKAGE="${PACKAGE:-}"
 # LUA_LAB=1: with the Lua runtime for mods (Lua, Dear ImGui, FreeType and JSON fetched by CMake; the releases have it)
 LUA_LAB="${LUA_LAB:-0}"

@@ -51,7 +51,7 @@ jobs:
             exit 1
           fi
           export RELEASE=1 KEYSTORE="$RUNNER_TEMP/release.jks" KEY_ALIAS=re6port
-          APK_OUT="build/RE6-Recomp.apk" PACKAGE=io.github.mithrandirthebrave.re6port LABEL="RE6 port" \
+          APK_OUT="build/RE6-Recomp-v0.3.0.apk" PACKAGE=io.github.mithrandirthebrave.re6port LABEL="RE6 port" \
             bash tools/build_apk.sh
           rm -f "$RUNNER_TEMP/release.jks"
       - name: Publish
@@ -61,4 +61,4 @@ jobs:
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "RE6 port $GITHUB_REF_NAME" \
               --notes "Install the APK, then follow the README: you need your own extracted game files."
-          gh release upload "$GITHUB_REF_NAME" build/RE6-Recomp.apk --clobber
+          gh release upload "$GITHUB_REF_NAME" build/RE6-Recomp-v0.3.0.apk --clobber
