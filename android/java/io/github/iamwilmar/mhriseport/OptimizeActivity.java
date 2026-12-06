@@ -67,11 +67,13 @@ public final class OptimizeActivity extends Activity {
 
     static final String PREFS = "optimize", HIDE = "hide_screen";
 
-    private static final int WINE = 0xFF08101A, PANEL = 0xFF0C1622, LIT = 0xFF1D3A5C, BRONZE = 0xFF1A3352;
+    // Neon Biohazard (2026-12-05, approved by Eai from the mockups): near-black glass, a gradient border
+    // running EDGE -> GOLD (graffiti violet -> ice cyan, SettingsMenu), cut corners, white stencil titles
+    private static final int WINE = 0xFF07070D, PANEL = 0xF20C0C18, LIT = 0xFF2A1F4D, BRONZE = 0xFF1A1030;
     private static final int EDGE = SettingsMenu.EDGE, GOLD = SettingsMenu.GOLD, CREAM = SettingsMenu.CREAM;
-    private static final int DIM = 0xFF8FA2B8, GOOD = 0xFF8FD8A8;
+    private static final int DIM = 0xFF9A93B8, GOOD = 0xFF22D3EE;
 
-    private boolean chinese, portuguese, manual, busy, maliGpu;
+    private boolean chinese, portuguese, manual, busy, maliGpu, rebuildAfterWork;
     private File data;
     private TextView report, status;
     private Button hideButton;
@@ -137,9 +139,16 @@ public final class OptimizeActivity extends Activity {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.VERTICAL);
         top.setPadding(pad * 2, pad, pad * 2, dp(8));
-        TextView title = text(tr("OPTIMIZATION", "优化", "OTIMIZAÇÃO"), 20, GOLD, true);
+        TextView title = text(tr("OPTIMIZATION", "优化", "OTIMIZAÇÃO"), 30, CREAM, true);
         title.setGravity(Gravity.CENTER);
+        title.setLetterSpacing(0.12f);
+        title.setShadowLayer(dp(6), 0, 0, GOLD);
         top.addView(title);
+        TextView style = text(tr("NEON BIOHAZARD • TACTICAL MODE", "霓虹生化 • 战术模式", "NEON BIOHAZARD • MODO TÁTICO"), 13, GOLD, true);
+        style.setGravity(Gravity.CENTER);
+        style.setLetterSpacing(0.2f);
+        style.setPadding(0, dp(2), 0, 0);
+        top.addView(style);
         TextView intro = text(tr("Last step before the game. “Equilibrado Mali” is the profile for this GPU: 30 fps, because 60 fps needs 16.6 ms a frame and this GPU takes about 35 ms.",
                 "启动游戏前的最后一步。“Mali 均衡”是这块 GPU 的配置：30 帧，因为 60 帧每帧需要 16.6 毫秒，而这块 GPU 需要约 35 毫秒。",
                 "Última etapa antes do jogo. “Equilibrado Mali” é o perfil desta GPU: 30 FPS, porque 60 FPS precisa de 16,6 ms por quadro e esta GPU leva cerca de 35 ms."), 14, CREAM, false);
@@ -216,15 +225,31 @@ public final class OptimizeActivity extends Activity {
         body.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         if (data != null) {
+            // The profile now, so the active card can be filled with the theme gradient (the mockup's
+            // active card). The opt_profile marker is written by the profile buttons below; an old ini
+            // without it shows no card filled, and the STATUS panel still names the profile.
+            String currentProfile = new Ini(data).get("opt_profile");
             heading(right, tr("PROFILE", "配置", "PERFIL"));
-            side(right, tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）", "Equilibrado Mali (30 FPS)"), v ->
-                    work(() -> doneMessage, this::mali));
-            side(right, tr("Torradeira (360p)", "极低（360p）", "Torradeira (360p)"), v ->
-                    work(() -> doneMessage, this::torradeira));
-            side(right, tr("Equilibrado 540p", "均衡 540p", "Equilibrado 540p"), v ->
-                    work(() -> doneMessage, this::balanced540));
-            side(right, tr("Original", "原始", "Original"), v ->
-                    work(() -> doneMessage, this::original));
+            side(right, tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）", "Equilibrado Mali (30 FPS)"),
+                    "mali".equals(currentProfile), v -> {
+                        rebuildAfterWork = true;
+                        work(() -> doneMessage, this::mali);
+                    });
+            side(right, tr("Torradeira (360p)", "极低（360p）", "Torradeira (360p)"),
+                    "torradeira".equals(currentProfile), v -> {
+                        rebuildAfterWork = true;
+                        work(() -> doneMessage, this::torradeira);
+                    });
+            side(right, tr("Equilibrado 540p", "均衡 540p", "Equilibrado 540p"),
+                    "540p".equals(currentProfile), v -> {
+                        rebuildAfterWork = true;
+                        work(() -> doneMessage, this::balanced540);
+                    });
+            side(right, tr("Original", "原始", "Original"),
+                    "original".equals(currentProfile), v -> {
+                        rebuildAfterWork = true;
+                        work(() -> doneMessage, this::original);
+                    });
             heading(right, tr("GRAPHICS", "画面", "GRÁFICOS"));
             side(right, tr("Shadows: on / off", "阴影：开 / 关", "Sombras: ligar / desligar"), v ->
                     work(() -> doneMessage, () -> flip("no_shadows", true, "Shadows", "阴影", "Sombras")));
@@ -268,7 +293,7 @@ public final class OptimizeActivity extends Activity {
         Button main = new Button(this);
         main.setAllCaps(false);
         main.setText(manual ? tr("Back", "返回", "Voltar") : "▶  " + tr("Start game", "启动游戏", "Iniciar jogo"));
-        main.setTextColor(GOLD);
+        main.setTextColor(CREAM);
         main.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         main.setTypeface(Typeface.DEFAULT_BOLD);
         main.setBackground(states(BRONZE, LIT, 2, 6));
@@ -286,7 +311,17 @@ public final class OptimizeActivity extends Activity {
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
-        setContentView(whole);
+        // The biohazard watermark behind everything, like the mockup's big emblem between the panels
+        android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+        frame.setBackgroundColor(WINE);
+        TextView mark = text("\u2623\uFE0E", 220, 0xFF14102A, true);
+        mark.setGravity(Gravity.CENTER);
+        frame.addView(mark, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        whole.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        frame.addView(whole);
+        setContentView(frame);
         main.requestFocus();
     }
 
@@ -379,6 +414,10 @@ public final class OptimizeActivity extends Activity {
             }
             runOnUiThread(() -> {
                 busy = false;
+                if (rebuildAfterWork) {
+                    rebuildAfterWork = false;
+                    build();  // (a profile tap: the active card and the status rebuild)
+                }
                 say(done.get(), GOOD);
                 refresh();
             });
@@ -624,12 +663,22 @@ public final class OptimizeActivity extends Activity {
     }
 
     private Button side(LinearLayout parent, String label, View.OnClickListener click) {
+        return side(parent, label, false, click);
+    }
+
+    // A button; the active profile card is filled with the theme gradient (the mockup's active card)
+    private Button side(LinearLayout parent, String label, boolean active, View.OnClickListener click) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
         b.setTextColor(CREAM);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        b.setBackground(states(BRONZE, LIT, 1, 6));
+        if (active) {
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setBackground(SettingsMenu.chamferActive(dp(1), dp(8)));
+        } else {
+            b.setBackground(states(BRONZE, LIT, 1, 6));
+        }
         b.setPadding(dp(12), 0, dp(12), 0);
         b.setOnClickListener(click);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
@@ -647,19 +696,16 @@ public final class OptimizeActivity extends Activity {
         return t;
     }
 
-    private GradientDrawable plate(int fill, int strokeDp, int radiusDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill);
-        d.setStroke(dp(strokeDp), EDGE);
-        d.setCornerRadius(dp(radiusDp));
-        return d;
+    // A neon panel: dark fill, gradient border, cut corners (the mockups' panels, not rounded glass)
+    private android.graphics.drawable.Drawable plate(int fill, int strokeDp, int radiusDp) {
+        return SettingsMenu.chamfer(fill, dp(strokeDp), dp(SettingsMenu.chamferCutDp(radiusDp)));
     }
 
-    // Plain, and lit with a gold edge while focused (a controller) or pressed
+    // Plain, and lit while focused (a controller) or pressed
     private StateListDrawable states(int fill, int lit, int strokeDp, int radiusDp) {
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = plate(lit, strokeDp + 1, radiusDp);
-        on.setStroke(dp(strokeDp + 1), GOLD);
+        android.graphics.drawable.Drawable on = SettingsMenu.chamfer(lit, dp(strokeDp + 1),
+                dp(SettingsMenu.chamferCutDp(radiusDp)));
         s.addState(new int[] {android.R.attr.state_pressed}, on);
         s.addState(new int[] {android.R.attr.state_focused}, on);
         s.addState(new int[0], plate(fill, strokeDp, radiusDp));

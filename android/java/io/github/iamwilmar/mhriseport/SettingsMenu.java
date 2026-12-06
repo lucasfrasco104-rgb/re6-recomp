@@ -3,10 +3,21 @@ package io.github.iamwilmar.mhriseport;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -33,7 +44,7 @@ import java.util.function.IntSupplier;
 
 // Settings menu drawn over the game, in dark glass like the touch controls: see-through dark panels with a thin
 // accent outline, light text, and a "?" on each row that expands its help text. Opened from the gear button
-// of the touch controls. A slim icon rail down the left edge (RE6-themed, ice blue) switches sections; the
+// of the touch controls. A slim icon rail down the left edge (Neon Biohazard: violet -> cyan) switches sections; the
 // menu opens on the Optimization page.
 // Control settings are saved and applied right away (GameActivity.refresh). Display, Graphics, Performance and Debug
 // are the game's switches: empty files in the game folder (runtime/src/nnsdk/nvn/flags.h) that the game checks once a
@@ -42,14 +53,17 @@ final class SettingsMenu {
     // The menu's colours: a theme (System > Menu colours), set by applyTheme before anything is drawn. The names are
     // roles: PANEL the window, ROW a row, EDGE the outlines, GOLD the accent (values, the selected tab), CREAM the text,
     // DIM the help, RED and GREEN two more accents; INK the text on an accent fill
-    static int PANEL = 0xF00A121C, ROW = 0xFF111D2B, EDGE = 0xFF2F6FB8, GOLD = 0xFF7CC4FF, CREAM = 0xFFEAF2FC,
-            DIM = 0xFF8FA2B8, RED = 0xFF5DB0FF, GREEN = 0xFF3E9E8A;
-    static final int INK = 0xFF06101A;
+    // Neon Biohazard (2026-12-05, approved by Eai from the mockups): near-black glass, angular cut corners, and a
+    // gradient border that runs EDGE -> GOLD (graffiti violet -> ice cyan, the same purple as the graffiti logo).
+    // The border gradient is drawn by ChamferDrawable from EDGE and GOLD, so every theme recolours the whole menu.
+    static int PANEL = 0xF20C0C18, ROW = 0xFF14141F, EDGE = 0xFFA855F7, GOLD = 0xFF22D3EE, CREAM = 0xFFEAF2FC,
+            DIM = 0xFF9A93B8, RED = 0xFFFF5C7A, GREEN = 0xFF2EE6A8;
+    static final int INK = 0xFF07070D;
     static final String THEME_KEY = "theme";
-    // Dark glass, as the touch controls: Midnight blue (the default), Graphite, Teal
+    // Dark glass, as the touch controls: Neon Biohazard (the default), Neon Graphite, Neon Teal
     private static final int[][] THEMES = {
-        {0xF00A121C, 0xFF111D2B, 0xFF2F6FB8, 0xFF7CC4FF, 0xFFEAF2FC, 0xFF8FA2B8, 0xFF5DB0FF, 0xFF3E9E8A},
-        {0xF0121416, 0xFF1C1F23, 0xFF4A5560, 0xFFB8C6D4, 0xFFEDEFF2, 0xFF98A0A8, 0xFF8FA0B0, 0xFF5E9E7A},
+        {0xF20C0C18, 0xFF14141F, 0xFFA855F7, 0xFF22D3EE, 0xFFEAF2FC, 0xFF9A93B8, 0xFFFF5C7A, 0xFF2EE6A8},
+        {0xF0121216, 0xFF1C1F23, 0xFF7A6FF0, 0xFF9AD7FF, 0xFFEDEFF2, 0xFF98A0A8, 0xFF8FA0B0, 0xFF5E9E7A},
         {0xF0081A1A, 0xFF0F2626, 0xFF2A8C8A, 0xFF6EE0D8, 0xFFE6F6F4, 0xFF8CB0AC, 0xFF3CC8C0, 0xFF5EA86E}};
 
     static int theme(android.content.Context context) {
@@ -60,6 +74,111 @@ final class SettingsMenu {
     static void applyTheme(android.content.Context context) {
         int[] c = THEMES[theme(context)];
         PANEL = c[0]; ROW = c[1]; EDGE = c[2]; GOLD = c[3]; CREAM = c[4]; DIM = c[5]; RED = c[6]; GREEN = c[7];
+    }
+
+    // ---- Neon Biohazard panels ------------------------------------------------------------------------------------------
+    // The mockups' panels: angular cut corners (not rounded glass) with a thin gradient border running EDGE -> GOLD
+    // (violet -> cyan in the default theme). GradientDrawable cannot do cut corners, so this draws the chamfered
+    // path itself: the fill (one colour, or a left-right gradient) and the border (the theme gradient, read at draw
+    // time so a theme change recolours it). The border is inset by half its width so it stays inside the bounds.
+    // Cut and stroke are pixels; callers convert from dp with their own dp().
+    static final class ChamferDrawable extends Drawable {
+        private final int[] fill;
+        private final int[] stroke;
+        private final boolean themeFill;  // fill from the theme gradient (EDGE -> GOLD) at draw time
+        private final float strokePx, cutPx;
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final Path strokePath = new Path();
+
+        ChamferDrawable(int[] fill, int[] stroke, boolean themeFill, float strokePx, float cutPx) {
+            this.fill = fill;
+            this.stroke = stroke;
+            this.themeFill = themeFill;
+            this.strokePx = strokePx;
+            this.cutPx = cutPx;
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(strokePx);
+        }
+
+        private void build(Path p, android.graphics.Rect b, float cut) {
+            float c = Math.min(cut, Math.min(b.width(), b.height()) / 2f);
+            p.reset();
+            p.moveTo(b.left + c, b.top);
+            p.lineTo(b.right - c, b.top);
+            p.lineTo(b.right, b.top + c);
+            p.lineTo(b.right, b.bottom - c);
+            p.lineTo(b.right - c, b.bottom);
+            p.lineTo(b.left + c, b.bottom);
+            p.lineTo(b.left, b.bottom - c);
+            p.lineTo(b.left, b.top + c);
+            p.close();
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            android.graphics.Rect b = getBounds();
+            build(path, b, cutPx);
+            int[] f = themeFill ? new int[] {EDGE, GOLD} : fill;
+            if (f.length > 1) {
+                fillPaint.setShader(new LinearGradient(b.left, b.top, b.right, b.top,
+                        f[0], f[1], Shader.TileMode.CLAMP));
+            } else {
+                fillPaint.setShader(null);
+                fillPaint.setColor(f[0]);
+            }
+            canvas.drawPath(path, fillPaint);
+            if (strokePx > 0 && stroke != null) {
+                android.graphics.Rect inset = new android.graphics.Rect(b);
+                int half = Math.round(strokePx / 2f);
+                inset.inset(half, half);
+                build(strokePath, inset, Math.max(0, cutPx - half));
+                int[] s = stroke.length > 1 ? stroke : new int[] {stroke[0], stroke[0]};
+                strokePaint.setShader(new LinearGradient(inset.left, inset.top, inset.right, inset.top,
+                        s[0], s[1], Shader.TileMode.CLAMP));
+                canvas.drawPath(strokePath, strokePaint);
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            fillPaint.setAlpha(alpha);
+            strokePaint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter cf) {
+            fillPaint.setColorFilter(cf);
+            strokePaint.setColorFilter(cf);
+        }
+
+        @Override
+        public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    // The theme's border gradient (EDGE -> GOLD)
+    static int[] borderGradient() { return new int[] {EDGE, GOLD}; }
+
+    // A neon panel: solid fill, gradient border, cut corners
+    static Drawable chamfer(int fill, float strokePx, float cutPx) {
+        return new ChamferDrawable(new int[] {fill}, borderGradient(), false, strokePx, cutPx);
+    }
+
+    // A neon panel with a gradient fill (two colours, left-right), gradient border, cut corners
+    static Drawable chamferGradient(int[] fill, float strokePx, float cutPx) {
+        return new ChamferDrawable(fill, borderGradient(), false, strokePx, cutPx);
+    }
+
+    // The selected/active fill: the theme gradient itself (EDGE -> GOLD), bright border, cut corners
+    static Drawable chamferActive(float strokePx, float cutPx) {
+        return new ChamferDrawable(null, new int[] {0xFFD8B4FE, 0xFFA5F3FC}, true, strokePx, cutPx);
+    }
+
+    // The old plate() corner radius, read as a cut: panels (0) get the mockup's big cut, rows a small one,
+    // pills and round buttons are capped so they stay angular without turning into diamonds
+    static int chamferCutDp(int radiusDp) {
+        return radiusDp == 0 ? 10 : Math.min(Math.max(radiusDp, 6), 12);
     }
 
     private static int section = 0;  // last one opened (for the life of the process)
@@ -107,10 +226,11 @@ final class SettingsMenu {
         root.setOrientation(LinearLayout.HORIZONTAL);
         root.setBackground(plate(PANEL, 2, 0));
 
-        // The side rail (2026-12-05: RE6-themed, ice blue, approved by Eai): a slim vertical strip
-        // of round icon buttons hugging the left edge — one per section. Tapping one slides that
+        // The side rail (2026-12-05: Neon Biohazard, approved by Eai from the mockups): a slim vertical strip
+        // of angular icon buttons hugging the left edge — one per section. Tapping one slides that
         // section's rows in from the left; the game stays visible on the right of the window. Dark
-        // metal (ROW over PANEL) with an ice-blue divider; the active icon glows blue.
+        // glass (ROW over PANEL) with a gradient divider (violet -> cyan); the active icon is filled
+        // with the theme gradient and glows.
         sections = new LinearLayout(activity);
         sections.setOrientation(LinearLayout.VERTICAL);
         sections.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -118,7 +238,7 @@ final class SettingsMenu {
         sections.setBackground(plate(ROW, 1, 0));
         root.addView(sections, new LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.MATCH_PARENT));
         View divider = new View(activity);
-        divider.setBackgroundColor(EDGE);
+        divider.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {EDGE, GOLD}));
         root.addView(divider, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
 
         // The content column: top bar, rows, foot — everything that used to fill the window
@@ -233,23 +353,18 @@ final class SettingsMenu {
             final int k = i;
             boolean on = k == section;
             boolean credits = k == names.length - 1;
-            // A round metal button (the mockup's rail): the glyph in a ring, the active one filled
-            // ice blue and glowing. Bigger than the first rail (24 sp -> 28 sp) so the icons read
-            // as buttons, not text.
-            TextView b = text(RAIL_ICONS[k], 28, on ? GOLD : (credits ? DIM : CREAM), on);
+            // An angular button (the mockup's rail): the glyph in a cut-corner plate with the gradient
+            // border; the active one is filled with the theme gradient and glows. Bigger than the
+            // first rail (24 sp -> 28 sp) so the icons read as buttons, not text.
+            TextView b = text(RAIL_ICONS[k], 28, on ? CREAM : (credits ? DIM : CREAM), on);
             b.setGravity(Gravity.CENTER);
             b.setPadding(dp(4), dp(7), dp(4), dp(7));
-            GradientDrawable ring = new GradientDrawable();
-            ring.setShape(GradientDrawable.OVAL);
             if (on) {
-                ring.setColor(EDGE);
-                ring.setStroke(dp(1), GOLD);
-                b.setShadowLayer(dp(6), 0, 0, GOLD);  // (the active icon glows ice blue)
+                b.setBackground(chamferActive(dp(1), dp(8)));
+                b.setShadowLayer(dp(6), 0, 0, GOLD);  // (the active icon glows)
             } else {
-                ring.setColor(Color.TRANSPARENT);
-                ring.setStroke(dp(1), EDGE);
+                b.setBackground(chamfer(Color.TRANSPARENT, dp(1), dp(8)));
             }
-            b.setBackground(ring);
             b.setOnClickListener(v -> {
                 section = k;
                 page = null;
@@ -335,7 +450,7 @@ final class SettingsMenu {
     private void buildMenuSettings() {
         header(tr("Menu", "菜单"));
         String themeTitle = tr("Menu colours", "菜单配色");
-        String[] themes = {tr("Midnight blue", "深蓝"), tr("Graphite", "石墨"), tr("Teal", "青色")};
+        String[] themes = {tr("Neon Biohazard", "霓虹生化"), tr("Neon Graphite", "霓虹石墨"), tr("Neon Teal", "霓虹青色")};
         final int currentTheme = theme(activity);
         row(themeTitle, themes[currentTheme] + "  ▾", tr("The colours of this menu.", "本菜单的配色。"),
                 step -> dropDown(themeTitle, themes, currentTheme, i -> {
@@ -466,23 +581,29 @@ final class SettingsMenu {
     // profile rows, a real toggle switch for dynamic resolution, a brightness slider with a sun, and the
     // biohazard watermark. The rest of the page (Toaster, cache, FPS) stays, below the fold.
     private void buildOptimization() {
-        // The page header (like the approved mockup): biohazard + OTIMIZAÇÃO big in ice blue,
-        // stencil-spaced. No new string: the title reuses this page's own name, upper-cased.
-        TextView optTitle = text("\u2623\uFE0E  " + tr("Optimization", "优化").toUpperCase(), 30, GOLD, true);
+        // The page header (like the approved mockup): white stencil title with a cyan glow, the
+        // biohazard in cyan. No new string: the title reuses this page's own name, upper-cased.
+        TextView optTitle = text("\u2623\uFE0E  " + tr("Optimization", "优化").toUpperCase(), 30, CREAM, true);
+        SpannableStringBuilder titleText = new SpannableStringBuilder(optTitle.getText());
+        titleText.setSpan(new ForegroundColorSpan(GOLD), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        optTitle.setText(titleText);
         optTitle.setLetterSpacing(0.12f);
         optTitle.setShadowLayer(dp(6), 0, 0, GOLD);
         optTitle.setPadding(dp(4), dp(8), 0, dp(2));
         list.addView(optTitle);
         list.addView(rule(EDGE, 1));
 
-        // PERFIL DE DESEMPENHO: radio rows, like the mockup (the selected one bright blue, checked)
+        // PERFIL DE DESEMPENHO: radio rows, like the mockup (the selected one the theme gradient, checked)
         optHeader(tr("Performance profile", "性能配置").toUpperCase());
         String[] profiles = {tr("Original", "原始"), tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）"),
                 tr("Torradeira (360p)", "极低（360p）")};
+        String[] profileHelp = {tr("Native rendering • No FPS limit • Higher battery use", "原生渲染 • 不限帧率 • 耗电更多"),
+                tr("Ideal balance • Stable 30 FPS • Tuned for Mali GPUs", "理想均衡 • 30 帧稳定 • 针对 Mali GPU 优化"),
+                tr("Low quality • 360p • Max performance • Low battery use", "低画质 • 360p • 性能最高 • 耗电最低")};
         int current = optProfile();
         for (int i = 0; i < profiles.length; i++) {
             final int v = i;
-            radioRow(profiles[i], v == current, () -> {
+            radioRow(profiles[i], profileHelp[i], v == current, () -> {
                 applyOptProfile(v);
                 build();
             });
@@ -517,8 +638,8 @@ final class SettingsMenu {
         note(tr("The picture filter's brightness, for the dark 360p picture. 20 is the Toaster value. Applies at once.",
                 "画面滤镜亮度，用于偏暗的 360p 画面。20 为极低模式的推荐值。立即生效。"));
         // The biohazard watermark, like the mockup's big emblem under the slider: a large, very dark
-        // blue glyph at the right edge — decoration only, it reads as a shadow of the title's mark.
-        TextView mark = text("\u2623\uFE0E", 72, 0xFF10233A, true);
+        // violet glyph at the right edge — decoration only, it reads as a shadow of the title's mark.
+        TextView mark = text("\u2623\uFE0E", 96, 0xFF1E1438, true);
         mark.setGravity(Gravity.END);
         mark.setPadding(0, dp(4), dp(8), 0);
         list.addView(mark);
@@ -559,9 +680,9 @@ final class SettingsMenu {
         list.addView(rule(EDGE, 1));
     }
 
-    // A radio row, like the mockup's profile rows: the label on the left, a circle on the right
-    // (checked when selected). The selected row is the bright blue gradient, like the drop-down's.
-    private void radioRow(String label, boolean selected, Runnable tap) {
+    // A radio row, like the mockup's profile rows: the name and a one-line description on the left, a
+    // circle on the right (checked when selected). The selected row is the theme gradient, like the drop-down's.
+    private void radioRow(String label, String desc, boolean selected, Runnable tap) {
         LinearLayout r = new LinearLayout(activity);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
@@ -571,13 +692,18 @@ final class SettingsMenu {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(4), 0, 0);
         r.setLayoutParams(lp);
-        TextView t = text(label, 16, selected ? INK : CREAM, selected);
-        r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView circle = text(selected ? "\u2713" : "\u25CB", selected ? 16 : 22, selected ? INK : DIM, true);
+        LinearLayout labels = new LinearLayout(activity);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.addView(text(label, 16, CREAM, selected));
+        TextView d = text(desc, 13, selected ? CREAM : DIM, false);
+        d.setPadding(0, dp(2), 0, 0);
+        labels.addView(d);
+        r.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView circle = text(selected ? "\u2713" : "\u25CB", selected ? 16 : 22, selected ? CREAM : DIM, true);
         if (selected) {
             GradientDrawable ring = new GradientDrawable();
             ring.setShape(GradientDrawable.OVAL);
-            ring.setStroke(dp(2), INK);
+            ring.setStroke(dp(2), CREAM);
             circle.setBackground(ring);
             circle.setGravity(Gravity.CENTER);
         }
@@ -2661,12 +2787,9 @@ final class SettingsMenu {
         d.show();
     }
 
-    // Selected drop-down row: the accent, brighter at the left
-    private GradientDrawable gold() {
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] {GOLD, EDGE});
-        g.setStroke(dp(1), CREAM);
-        g.setCornerRadius(dp(8));
-        return g;
+    // Selected drop-down row: the theme gradient itself, like the mockup's active profile card
+    private Drawable gold() {
+        return chamferActive(dp(1), dp(8));
     }
 
     // A chosen thing's fill: the outline colour, half see-through
@@ -2870,12 +2993,9 @@ final class SettingsMenu {
         return v;
     }
 
-    private GradientDrawable plate(int fill, int strokeDp, int radiusDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill);
-        d.setStroke(dp(strokeDp), EDGE);
-        d.setCornerRadius(dp(Math.max(radiusDp, 6)));  // (rounded glass)
-        return d;
+    // A neon panel: dark fill, gradient border, cut corners (the mockups' panels, not rounded glass)
+    private Drawable plate(int fill, int strokeDp, int radiusDp) {
+        return chamfer(fill, dp(strokeDp), dp(chamferCutDp(radiusDp)));
     }
 
     private TextView text(String s, int sp, int color, boolean bold) {

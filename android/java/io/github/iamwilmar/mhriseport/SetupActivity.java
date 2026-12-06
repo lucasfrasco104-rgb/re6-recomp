@@ -53,10 +53,11 @@ public final class SetupActivity extends Activity {
     private static final String GAME_FILE = "game_folder.txt", DATA_FILE = "carpeta.txt";
 
     // (the names are roles, as in SettingsMenu: WINE the page, PANEL a box, ROW a row, LIT a focused row, BRONZE a
-    // chosen fill)
-    private static final int WINE = 0xFF08101A, PANEL = 0xFF0C1622, ROW = 0xFF111D2B, LIT = 0xFF1D3A5C;
-    private static final int BRONZE = 0xFF1A3352, EDGE = SettingsMenu.EDGE, GOLD = SettingsMenu.GOLD;
-    private static final int CREAM = SettingsMenu.CREAM, DIM = 0xFF8FA2B8, GOOD = 0xFF8FD8A8, ALERT = 0xFFFF9678;
+    // chosen fill). Neon Biohazard (2026-12-05, approved by Eai from the mockups): near-black glass, a gradient
+    // border running EDGE -> GOLD (graffiti violet -> ice cyan, SettingsMenu), cut corners, white stencil titles
+    private static final int WINE = 0xFF07070D, PANEL = 0xF20C0C18, ROW = 0xFF14141F, LIT = 0xFF2A1F4D;
+    private static final int BRONZE = 0xFF1A1030, EDGE = SettingsMenu.EDGE, GOLD = SettingsMenu.GOLD;
+    private static final int CREAM = SettingsMenu.CREAM, DIM = 0xFF9A93B8, GOOD = 0xFF22D3EE, ALERT = 0xFFFF5C7A;
 
     private File browsing;      // the browser's folder; null: the list of storages
     private boolean forData;    // what the browser is choosing
@@ -536,8 +537,10 @@ public final class SetupActivity extends Activity {
         top.setPadding(pad * 2, pad, pad * 2, dp(8));
         LinearLayout heading = new LinearLayout(this);
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        TextView t = text(title, 20, GOLD, true);
+        TextView t = text(title, 24, CREAM, true);
         t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setLetterSpacing(0.1f);
+        t.setShadowLayer(dp(6), 0, 0, GOLD);
         heading.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         if (redraw != null) {
             Button language = new Button(this);
@@ -593,7 +596,17 @@ public final class SetupActivity extends Activity {
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
-        setContentView(whole);
+        // The biohazard watermark behind everything, like the mockup's big emblem between the panels
+        android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+        frame.setBackgroundColor(WINE);
+        TextView mark = text("\u2623\uFE0E", 220, 0xFF14102A, true);
+        mark.setGravity(Gravity.CENTER);
+        frame.addView(mark, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        whole.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        frame.addView(whole);
+        setContentView(frame);
     }
 
     private void say(String s, int color) {
@@ -602,12 +615,12 @@ public final class SetupActivity extends Activity {
         status.setVisibility(View.VISIBLE);
     }
 
-    // A button at the bottom; the main one in gold
+    // A button at the bottom; the main one in white on dark glass (the mockup's primary button)
     private Button action(String label, boolean main, View.OnClickListener click) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
-        b.setTextColor(main ? GOLD : CREAM);
+        b.setTextColor(CREAM);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         if (main) b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setBackground(states(BRONZE, LIT, main ? 2 : 1, 6));
@@ -721,19 +734,16 @@ public final class SetupActivity extends Activity {
         return t;
     }
 
-    private GradientDrawable plate(int fill, int strokeDp, int radiusDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fill);
-        d.setStroke(dp(strokeDp), EDGE);
-        d.setCornerRadius(dp(radiusDp));
-        return d;
+    // A neon panel: dark fill, gradient border, cut corners (the mockups' panels, not rounded glass)
+    private android.graphics.drawable.Drawable plate(int fill, int strokeDp, int radiusDp) {
+        return SettingsMenu.chamfer(fill, dp(strokeDp), dp(SettingsMenu.chamferCutDp(radiusDp)));
     }
 
-    // Plain, and lit with a gold edge while focused (a controller) or pressed
+    // Plain, and lit while focused (a controller) or pressed
     private StateListDrawable states(int fill, int lit, int strokeDp, int radiusDp) {
         StateListDrawable s = new StateListDrawable();
-        GradientDrawable on = plate(lit, strokeDp + 1, radiusDp);
-        on.setStroke(dp(strokeDp + 1), GOLD);
+        android.graphics.drawable.Drawable on = SettingsMenu.chamfer(lit, dp(strokeDp + 1),
+                dp(SettingsMenu.chamferCutDp(radiusDp)));
         s.addState(new int[] {android.R.attr.state_pressed}, on);
         s.addState(new int[] {android.R.attr.state_focused}, on);
         s.addState(new int[0], plate(fill, strokeDp, radiusDp));
