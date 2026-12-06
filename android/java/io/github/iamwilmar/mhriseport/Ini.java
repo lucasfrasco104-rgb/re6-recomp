@@ -147,6 +147,18 @@ final class Ini {
             ini.set("opt_profile", "540p");
             ini.setOn("no_shadows", true);
         }
+        // 0.3.5: the Equilibrado 540p profile used to turn fast textures OFF (accuracy over
+        // speed), but the log 52 proved the cost is ~1 ms/frame of texture hashing — and the
+        // user had it ON under Original. Equilibrado keeps fast textures ON now (a
+        // bundle-level optimization, not a visual cut). Installs already on 540p carry no
+        // fast_textures key (the old preset removed it): give them fast textures ON once.
+        // One-time marker (opt_defaults_fast540): without it the migration would fight the
+        // player — turning fast textures off by hand also removes the key, so the next start
+        // would turn it back on. With the marker, a player who turns it off keeps it off.
+        if ("540p".equals(ini.get("opt_profile")) && ini.get("opt_defaults_fast540") == null) {
+            ini.setOn("fast_textures", true);
+            ini.set("opt_defaults_fast540", "1");
+        }
         if (ini.get("opt_defaults_v1") == null) {
             applyBundle(ini);
             ini.set("opt_defaults_v1", "1");
@@ -177,7 +189,7 @@ final class Ini {
                 ini.setOn("resolution_540", true);
                 ini.setOn("resolution_360", false);
                 ini.setOn("no_shadows", true);
-                ini.setOn("fast_textures", false);
+                ini.setOn("fast_textures", true);
                 ini.set("opt_profile", "540p");
             }
             ini.set("opt_defaults_profile", "1");

@@ -1,5 +1,5 @@
 {
- "sha1": "3e5fe7921d6fa58566d38703c338f5065431c800",
+ "sha1": "549ef54b32fe21fc279a18a0e13eda8439a51a08",
  "menu": {
   "0": "As alterações são salvas na hora · algumas exigem reiniciar (avisam quando for o caso) · mantenha o dedo pressionado num ponto vazio para ocultar ou mostrar os controles de toque",
   "1": "Controles",
@@ -56,7 +56,7 @@
   "52": "Suas configurações de volta, com as otimizações ligadas",
   "53": "Equilibrado 540p",
   "54": "540P • 30 FPS • MÉDIO",
-  "55": "540p • 30 FPS • Sem sombras • Texturas rápidas desligadas",
+  "55": "540p • 30 FPS • Sem sombras • Texturas rápidas ligadas",
   "56": "Torradeira (360p)",
   "57": "360P • 30 FPS • BAIXO",
   "58": "Baixa qualidade • 360p • Desempenho máximo • Baixo consumo",

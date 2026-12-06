@@ -30,8 +30,8 @@ import java.util.function.Supplier;
 //     profile was applied), shadows back on, the optimization bundle on top. It is NOT 1080p/60fps and NOT untouched:
 //     the card used to promise that and lied (0.3.4). 60 fps was promised here before 2026-12-05, but the log shows
 //     25 fps average, GPU ~35 ms/frame — 60 fps needs 16.6 ms, so it is not offered any more.
-//   - "Equilibrado 540p": the middle step between Toaster 360p and 720p — 540p, 30 fps, shadows off, fast textures off
-//     (accuracy over speed: fewer of the big blood patches, magnified particles and one-frame-late textures), the
+//   - "Equilibrado 540p": the middle step between Toaster 360p and 720p — 540p, 30 fps, shadows off, fast textures on
+//     (a bundle-level optimization, not a visual cut: the log 52 proved the cost is ~1 ms/frame of texture hashing), the
 //     dynamic resolution governor, and the same optimization bundle as every profile. The old "Equilibrado Mali" card
 //     was the same except shadows on; removed in 0.3.4 — installs that had it are migrated to this one.
 //   - "Torradeira (360p)": the plain low-end preset — 360p, no shadows, fast textures, 30 fps —
@@ -375,14 +375,14 @@ public final class OptimizeActivity extends Activity {
         return (pct >= 0 ? pct + "%   " : "") + time;
     }
 
-    // The port's version (AndroidManifest's versionName, 0.3.4): the Figma frame shows V0.9,
+    // The port's version (AndroidManifest's versionName, 0.3.5): the Figma frame shows V0.9,
     // which is not a real version — the real one is shown instead.
     private String appVersion() {
         try {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return v != null ? v : "0.3.4";
+            return v != null ? v : "0.3.5";
         } catch (Exception e) {
-            return "0.3.4";
+            return "0.3.5";
         }
     }
 
@@ -681,8 +681,9 @@ public final class OptimizeActivity extends Activity {
     }
 
     // The middle step between Toaster 360p and 720p: 540p (low_end = 1), no shadows, 30 fps with the dynamic
-    // governor, fast textures off (accuracy over speed: fewer of the big blood patches, magnified particles and
-    // one-frame-late textures), GPU unswizzle on. Same bundle as every profile (Ini.applyBundle).
+    // governor, fast textures on (a bundle-level optimization, not a visual cut: the memo reuses bindless sets
+    // and skips re-checking textures; the glitches the per-draw resolution fixed can come back), GPU unswizzle
+    // on. Same bundle as every profile (Ini.applyBundle).
     private void balanced540() {
         Ini ini = new Ini(data);
         String wasProfile = ini.get("opt_profile");
@@ -695,11 +696,11 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("resolution_360", false);
         ini.setOn("no_shadows", true);
         Ini.applyFpsCap(ini, "fps_30");
-        ini.setOn("fast_textures", false);
+        ini.setOn("fast_textures", true);
         Ini.applyBundle(ini);
-        doneMessage = tr("Equilibrado 540p restored: 540p, 30 fps, dynamic resolution, fast textures off.",
-                "已恢复均衡 540p：540p、30 帧、动态分辨率，关闭快速纹理。",
-                "Equilibrado 540p restaurado: 540p, 30 FPS, resolução dinâmica, texturas rápidas desligadas.");
+        doneMessage = tr("Equilibrado 540p restored: 540p, 30 fps, dynamic resolution, fast textures on.",
+                "已恢复均衡 540p：540p、30 帧、动态分辨率，开启快速纹理。",
+                "Equilibrado 540p restaurado: 540p, 30 FPS, resolução dinâmica, texturas rápidas ligadas.");
     }
 
     // The picture filter's brightness, +20 for the dark 360p picture, back to 0 on the second press.

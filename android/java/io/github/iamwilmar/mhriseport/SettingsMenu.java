@@ -593,7 +593,7 @@ final class SettingsMenu {
     // and Torradeira's visual cuts — so no mode is left behind and switching profiles never
     // leaves a stale key. FPS: locked at 30 on a Mali-G57 for 540p and Torradeira, the player's
     // cap for Original. Resolução dinâmica: the governor (runtime/src/nnsdk/nvn/window.cpp,
-    // dynres_re6). 540p is the middle step between Torradeira 360p and 720p, with fast textures off.
+    // dynres_re6). 540p is the middle step between Torradeira 360p and 720p, with fast textures on.
     // Laid out like the approved Figma frame 05 (2026-12-05): big OTIMIZAÇÃO stencil title with the
     // biohazard and the port version, profile CARDS (not rows) with specs + one-line descriptions
     // and a white check ring on the active one, GRÁFICOS with modeled controls (gradient toggle
@@ -617,7 +617,7 @@ final class SettingsMenu {
                 });
         profileCard(R.drawable.ic_rail_monitor, tr("Equilibrado 540p", "均衡 540p"),
                 tr("540P • 30 FPS • MEDIUM", "540P • 30 帧 • 中"),
-                tr("540p • 30 FPS • No shadows • Fast textures off", "540p • 30 帧 • 无阴影 • 快速纹理关闭"),
+                tr("540p • 30 FPS • No shadows • Fast textures on", "540p • 30 帧 • 无阴影 • 快速纹理开启"),
                 current == 3, () -> {
                     applyOptProfile(3);
                     build();
@@ -745,14 +745,14 @@ final class SettingsMenu {
         list.addView(rule(EDGE, 1));
     }
 
-    // The port's version (AndroidManifest's versionName, 0.3.4): the Figma frames show v1.3.7 / V0.9,
+    // The port's version (AndroidManifest's versionName, 0.3.5): the Figma frames show v1.3.7 / V0.9,
     // which are not real versions — the real one is shown instead.
     private String appVersion() {
         try {
             String v = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
-            return v != null ? v : "0.3.4";
+            return v != null ? v : "0.3.5";
         } catch (Exception e) {
-            return "0.3.4";
+            return "0.3.5";
         }
     }
 
@@ -1019,7 +1019,7 @@ final class SettingsMenu {
         if ("540p".equals(profile)) return 3;
         if (lowEnd() == 2) return 2;
         if (lowEnd() == 1 && has("resolution_540") && has("fps_30") && has("no_shadows")
-                && !has("fast_textures") && has("dynres_re6")) return 3;
+                && has("dynres_re6")) return 3;
         return 0;
     }
 
@@ -1030,7 +1030,7 @@ final class SettingsMenu {
     //   Original (v == 0): the player's own resolution and frame rate back (setLowEnd(0)
     //     restores them), shadows back on — the visual cuts belong to Torradeira.
     //   Torradeira (v == 2): 360p, 30 fps locked, no shadows, fast textures, brightness 20.
-    //   Equilibrado 540p (v == 3): 540p, 30 fps locked, no shadows, fast textures off.
+    //   Equilibrado 540p (v == 3): 540p, 30 fps locked, no shadows, fast textures on.
     //   (v == 1 was Equilibrado Mali — 540p, 30 fps, shadows ON — removed in 0.3.4: it differed
     //   from 540p only in shadows. Installs that had it are migrated to 540p by applyMaliDefaults.)
     // The Dynamic resolution switch on this page still turns the governor off by hand; the
@@ -1050,13 +1050,13 @@ final class SettingsMenu {
             if (was == 0 && "torradeira".equals(wasProfile)) restoreLowEndCuts();
         } else if (v == 3) {
             // Equilibrado 540p: the middle step between Torradeira 360p and 720p — 540p, 30 fps
-            // locked, no shadows, fast textures off (accuracy over speed), the bundle on.
+            // locked, no shadows, fast textures on (bundle-level optimization), the bundle on.
             saveLowEndPrev();
             ini.set("low_end", "1");
             choose(RESOLUTIONS, "resolution_540");
             choose(FPS_CAPS, "fps_30");
             put("no_shadows", true);
-            put("fast_textures", false);
+            put("fast_textures", true);
             // Leaving Torradeira (brightness 20) for 540p puts back the brightness you had.
             if (was == 2 || "torradeira".equals(wasProfile))
                 ini.set("color_brightness", ini.get("low_end_prev_bright"));
