@@ -10,6 +10,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.PorterDuff;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -27,6 +28,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -188,7 +190,6 @@ final class SettingsMenu {
     private final Dialog dialog;
     private final LinearLayout list, sections;
     private final ScrollView scroll;
-    private final TextView sub;
     private final File folder;  // the data folder (files/carpeta.txt), where mhr.ini lives
     private final Ini ini;
     private final float scale;  // menu size (Display > Menu size): text and spacing, 0.8 by default
@@ -241,26 +242,12 @@ final class SettingsMenu {
         divider.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {EDGE, GOLD}));
         root.addView(divider, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // The content column: top bar, rows, foot — everything that used to fill the window
+        // The content column: rows and foot. There is no breadcrumb bar (the approved mockup has
+        // none): the page's own big title is the header, and the rail's X at its foot dismisses
+        // the menu. Removing the bar also removes the Settings title and the top X.
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
         root.addView(content, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
-
-        // top bar: the title, where you are, and the X; under it a fine accent line
-        LinearLayout top = new LinearLayout(activity);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(12), dp(8), dp(8), dp(4));
-        TextView title = text(tr("Settings", "设置"), 20, CREAM, true);
-        title.setLetterSpacing(0.12f);  // (stencil feel, like a RE6 case-file header)
-        sub = text("", 15, DIM, false);
-        TextView close = text("✕", 20, CREAM, false);
-        close.setPadding(dp(10), dp(3), dp(10), dp(3));
-        close.setBackground(plate(ROW, 1, 16));
-        close.setOnClickListener(v -> dialog.dismiss());
-        top.addView(title);
-        top.addView(sub, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        top.addView(close);
-        content.addView(top);
 
         folder = gameFolder(activity);
         gpu = GpuInfo.read(folder);
@@ -271,7 +258,6 @@ final class SettingsMenu {
         // have been assigned").
         Ini.applyMaliDefaults(folder, gpu.known && gpu.vendor == 0x13B5);
         ini = new Ini(folder);
-        content.addView(rule(EDGE, 1));
         list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(14), dp(4), dp(14), dp(10));
@@ -285,11 +271,10 @@ final class SettingsMenu {
         foot.setPadding(dp(12), dp(5), dp(12), dp(6));
         content.addView(foot);
         // Open on the Optimization page (2026-12-05: the approved mockup shows it, not the generic
-        // Graphics & Audio rows). The rail still switches sections as before, and the page's Back
-        // row returns to the section's rows.
+        // Graphics & Audio rows). The rail switches sections as before; tapping the current
+        // section's rail icon again returns to the section's rows (there is no Back row).
         section = 1;
         page = this::buildOptimization;
-        pageTitle = tr("Optimization", "优化");
         build();
 
         dialog.setContentView(root);
@@ -326,24 +311,24 @@ final class SettingsMenu {
     }
 
     private Runnable page;      // the page open in the section (null: the section's own rows)
-    private String pageTitle;
 
-    // A row that opens a page of rows one level down (with a way back at its top)
+    // A row that opens a page of rows one level down (the rail icon takes you back)
     private void pageRow(String title, String help, Runnable builder) {
         row(title, "›", help, x -> {
             page = builder;
-            pageTitle = title;
             buildList();
             scroll.scrollTo(0, 0);
         }, false);
     }
 
     // The rail icons, one per section, in the same order as sectionNames(): gamepad, picture,
-    // target, people, biohazard (Mods, like the mockup), gear, info. The symbols render in the
-    // system font; FE0E forces text presentation for the ones that would otherwise go colour.
-    // (These glyphs rendered on Eai's phone in the #57 build — do not swap them for untested ones.)
-    private static final String[] RAIL_ICONS = {"\uD83C\uDFAE", "\uD83D\uDDBC", "\uD83C\uDFAF",
-            "\uD83D\uDC65", "\u2623\uFE0E", "\u2699\uFE0E", "\u2139\uFE0E"};
+    // target, people, biohazard (Mods, like the mockup), gear, info. Real drawn icons, not emoji:
+    // Android vector drawables converted from the Material Design SVGs (android/res/drawable/),
+    // one path each, 24x24. Their XML fill is a neutral white placeholder — the colour comes
+    // from the runtime tint in build() (cyan idle, white on the active gradient button).
+    private static final int[] RAIL_ICONS = {R.drawable.ic_rail_gamepad, R.drawable.ic_rail_image,
+            R.drawable.ic_rail_target, R.drawable.ic_rail_people, R.drawable.ic_rail_biohazard,
+            R.drawable.ic_rail_gear, R.drawable.ic_rail_info};
 
     private void build() {
         String[] names = sectionNames();
@@ -353,15 +338,18 @@ final class SettingsMenu {
             final int k = i;
             boolean on = k == section;
             boolean credits = k == names.length - 1;
-            // An angular button (the mockup's rail): the glyph in a cut-corner plate with the gradient
-            // border; the active one is filled with the theme gradient and glows. Bigger than the
-            // first rail (24 sp -> 28 sp) so the icons read as buttons, not text.
-            TextView b = text(RAIL_ICONS[k], 28, on ? CREAM : (credits ? DIM : CREAM), on);
-            b.setGravity(Gravity.CENTER);
-            b.setPadding(dp(4), dp(7), dp(4), dp(7));
+            // An angular button (the mockup's rail): the drawn icon in a cut-corner plate with the
+            // gradient border; the active one is filled with the theme gradient, icon in white.
+            // ImageView (not TextView): the icon is a vector drawable, tinted from the theme.
+            // (No glow on the glyph itself — ImageView has no shadow layer; the gradient fill is
+            // the active state, like the mockup's filled tile.)
+            ImageView b = new ImageView(activity);
+            b.setImageResource(RAIL_ICONS[k]);
+            b.setColorFilter(on ? CREAM : (credits ? DIM : GOLD), PorterDuff.Mode.SRC_IN);
+            b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            b.setPadding(dp(12), dp(12), dp(12), dp(12));
             if (on) {
                 b.setBackground(chamferActive(dp(1), dp(8)));
-                b.setShadowLayer(dp(6), 0, 0, GOLD);  // (the active icon glows)
             } else {
                 b.setBackground(chamfer(Color.TRANSPARENT, dp(1), dp(8)));
             }
@@ -373,17 +361,20 @@ final class SettingsMenu {
                 slideIn();
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    dp(48));
             lp.setMargins(0, dp(3), 0, dp(3));
             sections.addView(b, lp);
         }
-        // Close at the foot of the rail, so the menu can be dismissed without reaching the top bar
-        TextView closeRail = text("✕", 18, DIM, false);
-        closeRail.setGravity(Gravity.CENTER);
-        closeRail.setPadding(dp(6), dp(10), dp(6), dp(6));
+        // Close at the foot of the rail (the only dismiss button now that the top bar is gone):
+        // a drawn X, like the other rail icons — never a text glyph.
+        ImageView closeRail = new ImageView(activity);
+        closeRail.setImageResource(R.drawable.ic_rail_close);
+        closeRail.setColorFilter(DIM, PorterDuff.Mode.SRC_IN);
+        closeRail.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        closeRail.setPadding(dp(12), dp(10), dp(12), dp(6));
         closeRail.setOnClickListener(v -> dialog.dismiss());
         sections.addView(closeRail, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+                dp(40)));
         buildList();
     }
 
@@ -395,15 +386,10 @@ final class SettingsMenu {
     }
 
     private void buildList() {
-        String[] names = sectionNames();
-        sub.setText("   " + names[section] + (page != null ? "  /  " + pageTitle : ""));
         list.removeAllViews();
         if (page != null) {
-            row("‹  " + tr("Back", "返回"), "", tr("Back to the section's first page.", "回到这个分区的首页。"), x -> {
-                page = null;
-                buildList();
-                scroll.scrollTo(0, 0);
-            }, false);
+            // No Back row (the approved mockup has none): the page's own title is the header,
+            // and tapping the current section's rail icon returns to the section's rows.
             page.run();
             return;
         }

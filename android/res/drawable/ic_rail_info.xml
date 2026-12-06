@@ -1,0 +1,12 @@
+<!-- Material Design icon (mdi-information.svg), converted from the Iconify/MDI SVG.
+     One 24x24 path; fill is a neutral white placeholder — the colour comes
+     from the runtime tint in SettingsMenu (never hardcode a colour here). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M13 9h-2V7h2m0 10h-2v-6h2m-1-9A10 10 0 0 0 2 12a10 10 0 0 0 10 10a10 10 0 0 0 10-10A10 10 0 0 0 12 2"/>
+</vector>
