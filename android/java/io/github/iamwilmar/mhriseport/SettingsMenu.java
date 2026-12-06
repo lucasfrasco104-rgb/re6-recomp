@@ -16,9 +16,6 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.text.SpannableStringBuilder;
-import android.text.Spanned;
-import android.text.style.ForegroundColorSpan;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -410,15 +407,13 @@ final class SettingsMenu {
                 header(tr("More", "更多"));
                 pageRow(tr("Filters", "滤镜"), tr("The VHS and PS1 looks and the colour filter.", "录像带滤镜、PS1 风格滤镜与色彩滤镜。"), this::buildFilters);
                 pageRow(tr("Graphics", "图形"), tr("Effects, detail and textures.", "特效、细节与纹理。"), this::buildGraphics);
+                pageRow(tr("Audio", "音频"), tr("Game volume.", "游戏音量。"), this::buildAudio);
                 pageRow(tr("Frame generation", "帧生成"), tr("Frames made between the game's.", "在游戏帧之间插入生成的帧。"), this::buildFrameGen);
                 break;
             case 2:
+                // (2026-12-05, approved Neon redesign): the whole Gameplay section is one page —
+                // Mira, Inimigos, Vibração and the Cheats/Saves card — like the Figma frame 06.
                 buildAim();
-                buildEnemies();
-                buildVibration();
-                header(tr("More", "更多"));
-                pageRow(tr("Cheats", "作弊"), tr("Unlimited ammo and health, and more.", "无限弹药、无限生命等。"), this::buildCheats);
-                buildSaves();
                 break;
             case 3: buildMultiplayer(); break;
             case 4: buildMods(); break;
@@ -587,100 +582,100 @@ final class SettingsMenu {
         build();  // (the resolution and frame rate rows below show the new values)
     }
 
-    // ---- Optimization (the approved screen: profiles, dynamic resolution, Toaster mode) ----
-    // Perfil: Original / Equilibrado Mali (30 FPS) / Torradeira (360p). All three profiles run
+    // ---- Optimization (the approved screen: profiles, dynamic resolution, brightness) ----
+    // Perfil: Original / Equilibrado Mali (30 FPS) / Equilibrado 540p / Torradeira (360p). All four profiles run
     // the same optimization bundle (applyBundle) and differ only in resolution, frame-rate cap
     // and Torradeira's visual cuts — so no mode is left behind and switching profiles never
-    // leaves a stale key. FPS: locked at 30 on a Mali-G57 for Mali and Torradeira, the player's
+    // leaves a stale key. FPS: locked at 30 on a Mali-G57 for Mali, 540p and Torradeira, the player's
     // cap for Original. Resolução dinâmica: the governor (runtime/src/nnsdk/nvn/window.cpp,
-    // dynres_re6). Modo torradeira: the low-end preset above (360p). Limpar cache de pipelines:
-    // the driver cache and the warm-up records. Brilho no modo torradeira: the picture filter's
-    // brightness, 0-100 (20 is the Torradeira value now: 60 washed the picture out white at
-    // DR 0.50x, see picture_filter.cpp).
-    // Laid out like the approved RE6 mockup (2026-12-05): biohazard + OTIMIZAÇÃO stencil title, radio
-    // profile rows, a real toggle switch for dynamic resolution, a brightness slider with a sun, and the
-    // biohazard watermark. The rest of the page (Toaster, cache, FPS) stays, below the fold.
+    // dynres_re6). 540p is the middle step between Torradeira 360p and 720p, with fast textures off.
+    // Laid out like the approved Figma frame 05 (2026-12-05): big OTIMIZAÇÃO stencil title with the
+    // biohazard and the port version, profile CARDS (not rows) with specs + one-line descriptions
+    // and a white check ring on the active one, GRÁFICOS with modeled controls (gradient toggle
+    // pills, brightness slider with live value), RESTAURAR PADRÕES and APLICAR as chamfered buttons.
+    // The Toaster switch, the pipeline cache and the FPS line used to live here: the Torradeira card
+    // is the Toaster switch now, and the cache action moved to System > Performance.
     private void buildOptimization() {
-        // The page header (like the approved mockup): white stencil title with a cyan glow, the
-        // biohazard in cyan. No new string: the title reuses this page's own name, upper-cased.
-        TextView optTitle = text("\u2623\uFE0E  " + tr("Optimization", "优化").toUpperCase(), 30, CREAM, true);
-        SpannableStringBuilder titleText = new SpannableStringBuilder(optTitle.getText());
-        titleText.setSpan(new ForegroundColorSpan(GOLD), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        optTitle.setText(titleText);
-        optTitle.setLetterSpacing(0.12f);
-        optTitle.setShadowLayer(dp(6), 0, 0, GOLD);
-        optTitle.setPadding(dp(4), dp(8), 0, dp(2));
-        list.addView(optTitle);
-        list.addView(rule(EDGE, 1));
+        // The page header, like the approved frame: big stencil title on the left, the biohazard
+        // and the game's name + the port version on the right.
+        pageTitle(tr("Optimization", "优化").toUpperCase(), tr("Performance and graphics settings", "性能与图形设置"));
 
-        // PERFIL DE DESEMPENHO: radio rows, like the mockup (the selected one the theme gradient, checked)
+        // PERFIL DE DESEMPENHO: cards, like the frame (the selected one the theme gradient, checked)
         optHeader(tr("Performance profile", "性能配置").toUpperCase());
-        String[] profiles = {tr("Original", "原始"), tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）"),
-                tr("Torradeira (360p)", "极低（360p）")};
-        String[] profileHelp = {tr("Native rendering • No FPS limit • Higher battery use", "原生渲染 • 不限帧率 • 耗电更多"),
-                tr("Ideal balance • Stable 30 FPS • Tuned for Mali GPUs", "理想均衡 • 30 帧稳定 • 针对 Mali GPU 优化"),
-                tr("Low quality • 360p • Max performance • Low battery use", "低画质 • 360p • 性能最高 • 耗电最低")};
         int current = optProfile();
-        for (int i = 0; i < profiles.length; i++) {
-            final int v = i;
-            radioRow(profiles[i], profileHelp[i], v == current, () -> {
-                applyOptProfile(v);
-                build();
-            });
-        }
-        note(tr("Three bundles of settings for this phone. All three run the same optimization bundle — dynamic resolution, GPU texture unswizzle, a 128 MB vertex cache, a per-frame texture upload budget, pipeline warm-up and no readback copies — so no mode is left behind. Only the resolution, the frame-rate cap and Torradeira's visual cuts differ: Equilibrado Mali is 540p at 30 fps, Torradeira is 360p at 30 fps with no shadows, fast textures and the brightness lifted, and Original is the resolution and frame rate you had.",
-                "三组针对本设备的设置组合。三组都运行同一套优化：动态分辨率、GPU 纹理解包、128 MB 顶点缓存、每帧纹理上传上限、管线预热和无回读拷贝，因此不会有哪个模式掉队。区别只有分辨率、帧率上限和极低模式的画面削减：Mali 均衡是 540p、30 帧，极低是 360p、30 帧、无阴影、快速纹理并提高亮度，原始则是你之前的分辨率和帧率。"));
+        profileCard(R.drawable.ic_rail_image, tr("Original", "原始"),
+                tr("1080P • 60 FPS • HIGH", "1080P • 60 帧 • 高"),
+                tr("Native rendering • No FPS limit • Higher battery use", "原生渲染 • 不限帧率 • 耗电更多"),
+                current == 0, () -> {
+                    applyOptProfile(0);
+                    build();
+                });
+        profileCard(R.drawable.ic_rail_gamepad, tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）"),
+                tr("540P • 30 FPS • BALANCED", "540P • 30 帧 • 均衡"),
+                tr("Ideal balance • Stable 30 FPS • Tuned for Mali GPUs", "理想均衡 • 30 帧稳定 • 针对 Mali GPU 优化"),
+                current == 1, () -> {
+                    applyOptProfile(1);
+                    build();
+                });
+        profileCard(R.drawable.ic_rail_monitor, tr("Equilibrado 540p", "均衡 540p"),
+                tr("540P • 30 FPS • MEDIUM", "540P • 30 帧 • 中"),
+                tr("Middle ground 360p–720p • 30 FPS • Fast textures off", "360p–720p 折中 • 30 帧 • 快速纹理关闭"),
+                current == 3, () -> {
+                    applyOptProfile(3);
+                    build();
+                });
+        profileCard(R.drawable.ic_rail_gear, tr("Torradeira (360p)", "极低（360p）"),
+                tr("360P • 30 FPS • LOW", "360P • 30 帧 • 低"),
+                tr("Low quality • 360p • Max performance • Low battery use", "低画质 • 360p • 性能最高 • 耗电最低"),
+                current == 2, () -> {
+                    applyOptProfile(2);
+                    build();
+                });
 
-        // Resolução dinâmica: a real toggle switch, like the mockup (blue pill, white knob)
-        switchRow(tr("Dynamic resolution", "动态分辨率"), has("dynres_re6"), v -> {
-            put("dynres_re6", v != 0);
+        // GRÁFICOS: modeled controls, like the frame — gradient toggle pills and a slider
+        optHeader(tr("Graphics", "图形").toUpperCase());
+        iconToggleRow(R.drawable.ic_rail_gear, tr("Dynamic resolution", "动态分辨率"),
+                tr("Steps the render load down when the frame rate stays low", "帧率持续偏低时降低渲染负载"),
+                has("dynres_re6"), v -> put("dynres_re6", v != 0));
+        iconToggleRow(R.drawable.ic_rail_image, tr("Shadows", "阴影"),
+                tr("Shadow maps (cost 15–22 FPS)", "阴影贴图（消耗 15–22 帧）"),
+                !has("no_shadows"), v -> put("no_shadows", v == 0));
+        brightnessRow();
+
+        // RESTAURAR PADRÕES / APLICAR, like the frame's two chamfered buttons. The menu saves
+        // every change at once, so APLICAR just closes it; RESTAURAR asks for a second tap,
+        // like System > Menu's own restore, then puts every setting back as it comes.
+        LinearLayout buttons = new LinearLayout(activity);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(16);
+        buttons.setLayoutParams(blp);
+        TextView restore = text(resetArmed ? tr("Tap again to restore the defaults", "再点一次恢复默认设置")
+                : tr("Restore default settings", "恢复默认设置"), 16, GOLD, true);
+        restore.setGravity(Gravity.CENTER);
+        restore.setPadding(dp(8), dp(12), dp(8), dp(12));
+        restore.setBackground(plate(ROW, 2, 2));
+        restore.setOnClickListener(v -> {
+            if (!resetArmed) {
+                resetArmed = true;
+                build();
+                return;
+            }
+            resetArmed = false;
+            ini.reset(SWITCHES);
             build();
         });
-        note(tr("During the game, when the frame rate stays below 25 for 5 seconds the load steps down to 0.75x, "
-                + "and to 0.50x below 20; it only steps back up above 28 for 10 seconds. Heat steps it down the "
-                + "same way. At 0.75x the game is capped at 30 fps; at 0.50x the shadows go off until it recovers. "
-                + "At 0.50x the picture filter's brightness is capped at +20 and a little contrast is added back, "
-                + "so the picture does not wash out white. "
-                + "The overlay shows the level (DR 0,75x / DR 0,50x). RE6 has no live resolution of its own — "
-                + "its render size is fixed at start — so this steps the render load down instead. Applies at once.",
-                "游戏中帧率持续 5 秒低于 25 时负载降至 0.75 倍，低于 20 时降至 0.50 倍；只有高于 28 持续 10 秒才回升。过热时同样会降低。0.75 倍时游戏限制为 30 帧，0.50 倍时阴影会暂时关闭直至恢复。在 0.50 倍时画面滤镜亮度上限为 +20，并会补回一点对比度，以免画面发白。悬浮窗会显示当前级别（DR 0,75x / DR 0,50x）。RE6 本身没有实时分辨率（渲染尺寸在启动时固定），因此这里降低的是渲染负载。立即生效。"));
-
-        // BRILHO: sun + slider + %, like the mockup
-        optHeader(tr("Brightness", "亮度").toUpperCase());
-        brightnessRow();
-        note(tr("The picture filter's brightness, for the dark 360p picture. 20 is the Toaster value. Applies at once.",
-                "画面滤镜亮度，用于偏暗的 360p 画面。20 为极低模式的推荐值。立即生效。"));
-        // The biohazard watermark, like the mockup's big emblem under the slider: a large, very dark
-        // violet glyph at the right edge — decoration only, it reads as a shadow of the title's mark.
-        TextView mark = text("\u2623\uFE0E", 96, 0xFF1E1438, true);
-        mark.setGravity(Gravity.END);
-        mark.setPadding(0, dp(4), dp(8), 0);
-        list.addView(mark);
-
-        // The rest of the page, below the fold: Toaster mode (same switch look), the cache, the FPS line
-        optHeader(tr("Toaster mode", "极低模式"));
-        switchRow(tr("Toaster mode", "极低模式"), lowEnd() == 2, v -> setLowEnd(v == 1 ? 2 : 0));
-        note(tr("The low-end preset: 360p, no shadows, fast textures, and the brightness lifted to 20. Off puts "
-                + "back the resolution, frame rate and brightness you had.",
-                "低配预设：360p、无阴影、快速纹理，亮度提至 20。关闭后恢复之前的分辨率、帧率和亮度。"));
-        if (lowEnd() == 2)
-            warn(tr("360p, no shadows and fast textures - the picture gets darker and grainier, that's the cost of performance",
-                    "360p、无阴影、快速纹理——画面会更暗、颗粒更多，这是性能的代价"));
-        action(tr("Clear pipeline cache", "清除管线缓存"),
-                tr("Deletes the driver pipeline cache (pipelines.bin) and the warm-up records: the next start rebuilds "
-                        + "them, so use it only if a pipeline build keeps crashing.",
-                        "删除驱动管线缓存（pipelines.bin）及预热记录：下次启动会重新生成，仅在管线编译持续崩溃时使用。"),
-                () -> {
-                    if (folder != null) {
-                        new File(folder, "pipelines.bin").delete();
-                        new File(folder, "pipelines_estado.bin").delete();
-                    }
-                    buildList();
-                });
-        note(tr("Pipeline cache: ", "管线缓存：") + pipelineCacheSize());
-        header(tr("FPS", "帧率"));
-        note(fpsText());
-        note(tr("Changes will be applied in the next scene", "更改将在下一个场景生效"));
+        buttons.addView(restore, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        View gap = new View(activity);
+        buttons.addView(gap, new LinearLayout.LayoutParams(dp(10), 1));
+        TextView apply = text(tr("Apply", "应用"), 16, INK, true);
+        apply.setGravity(Gravity.CENTER);
+        apply.setPadding(dp(8), dp(12), dp(8), dp(12));
+        apply.setBackground(chamferActive(dp(2), dp(10)));
+        apply.setOnClickListener(v -> dialog.dismiss());
+        buttons.addView(apply, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        list.addView(buttons);
     }
 
     // A section header on the Optimization page, like the mockup's (ice-blue caps, stencil-spaced,
@@ -693,9 +688,10 @@ final class SettingsMenu {
         list.addView(rule(EDGE, 1));
     }
 
-    // A radio row, like the mockup's profile rows: the name and a one-line description on the left, a
-    // circle on the right (checked when selected). The selected row is the theme gradient, like the drop-down's.
-    private void radioRow(String label, String desc, boolean selected, Runnable tap) {
+    // A profile card, like the approved frame 05: icon + name + specs line (cyan) + one-line
+    // description, and a white check ring on the right when selected. The selected card is
+    // the theme gradient, like the drop-down's selected row; its text goes dark (INK) on it.
+    private void profileCard(int icon, String name, String specs, String desc, boolean selected, Runnable tap) {
         LinearLayout r = new LinearLayout(activity);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
@@ -705,18 +701,21 @@ final class SettingsMenu {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(4), 0, 0);
         r.setLayoutParams(lp);
+        r.addView(iconView(icon, selected ? INK : GOLD), new LinearLayout.LayoutParams(dp(40), dp(40)));
         LinearLayout labels = new LinearLayout(activity);
         labels.setOrientation(LinearLayout.VERTICAL);
-        labels.addView(text(label, 16, CREAM, selected));
-        TextView d = text(desc, 13, selected ? CREAM : DIM, false);
+        labels.setPadding(dp(10), 0, 0, 0);
+        labels.addView(text(name, 16, selected ? INK : CREAM, true));
+        labels.addView(text(specs, 13, selected ? INK : GOLD, true));
+        TextView d = text(desc, 13, selected ? INK : DIM, false);
         d.setPadding(0, dp(2), 0, 0);
         labels.addView(d);
         r.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView circle = text(selected ? "\u2713" : "\u25CB", selected ? 16 : 22, selected ? CREAM : DIM, true);
+        TextView circle = text(selected ? "\u2713" : "\u25CB", selected ? 16 : 22, selected ? INK : DIM, true);
         if (selected) {
             GradientDrawable ring = new GradientDrawable();
             ring.setShape(GradientDrawable.OVAL);
-            ring.setStroke(dp(2), CREAM);
+            ring.setStroke(dp(2), INK);
             circle.setBackground(ring);
             circle.setGravity(Gravity.CENTER);
         }
@@ -725,9 +724,52 @@ final class SettingsMenu {
         list.addView(r);
     }
 
-    // A row with a real toggle switch (blue pill, white knob), like the mockup's dynamic-resolution
-    // row. set takes 0/1; the page re-renders after the tap, like the other rows.
-    private void switchRow(String title, boolean on, IntConsumer set) {
+    // A page's header, like the approved Figma frames: big white stencil title, and on the
+    // right the biohazard in cyan over the game's name + the port version and the page's subtitle.
+    private void pageTitle(String title, String subtitle) {
+        LinearLayout head = new LinearLayout(activity);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(4), dp(10), dp(4), dp(2));
+        TextView t = text(title, 28, CREAM, true);
+        t.setLetterSpacing(0.1f);
+        t.setShadowLayer(dp(6), 0, 0, GOLD);
+        head.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        head.addView(iconView(R.drawable.ic_rail_biohazard, GOLD),
+                new LinearLayout.LayoutParams(dp(34), dp(34)));
+        LinearLayout meta = new LinearLayout(activity);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        meta.setPadding(dp(8), 0, 0, 0);
+        meta.addView(text("RESIDENT EVIL 6 • ANDROID PORT v" + appVersion(), 12, GOLD, true));
+        meta.addView(text(subtitle, 12, DIM, false));
+        head.addView(meta);
+        list.addView(head);
+        list.addView(rule(EDGE, 1));
+    }
+
+    // The port's version (AndroidManifest's versionName, 0.2.3): the Figma frames show v1.3.7 / V0.9,
+    // which are not real versions — the real one is shown instead.
+    private String appVersion() {
+        try {
+            String v = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
+            return v != null ? v : "0.2.3";
+        } catch (Exception e) {
+            return "0.2.3";
+        }
+    }
+
+    private ImageView iconView(int res, int tint) {
+        ImageView iv = new ImageView(activity);
+        iv.setImageResource(res);
+        iv.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
+        iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        return iv;
+    }
+
+    // A row with a real toggle switch (gradient pill, white knob), an icon and a subtitle line
+    // under the title — the approved frames' modeled control. set takes 0/1; the page
+    // re-renders after the tap, like the other rows.
+    private void iconToggleRow(int icon, String title, String subtitle, boolean on, IntConsumer set) {
         LinearLayout r = new LinearLayout(activity);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
@@ -737,14 +779,23 @@ final class SettingsMenu {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(4), 0, 0);
         r.setLayoutParams(lp);
-        TextView t = text(title, 16, CREAM, false);
-        r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        // The pill: blue when on, dark when off; the white knob rides left or right.
+        if (icon != 0) r.addView(iconView(icon, GOLD), new LinearLayout.LayoutParams(dp(28), dp(28)));
+        LinearLayout labels = new LinearLayout(activity);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        if (icon != 0) labels.setPadding(dp(10), 0, 0, 0);
+        labels.addView(text(title, 16, CREAM, false));
+        if (subtitle != null) {
+            TextView s = text(subtitle, 13, DIM, false);
+            s.setPadding(0, dp(2), 0, 0);
+            labels.addView(s);
+        }
+        r.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        // The pill: the theme gradient when on, dark when off; the white knob rides left or right.
         LinearLayout pill = new LinearLayout(activity);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setPadding(dp(4), dp(4), dp(4), dp(4));
-        pill.setBackground(plate(on ? EDGE : ROW, 1, 15));
+        pill.setBackground(on ? chamferActive(dp(1), dp(15)) : plate(ROW, 1, 15));
         View knob = new View(activity);
         GradientDrawable dot = new GradientDrawable();
         dot.setShape(GradientDrawable.OVAL);
@@ -767,45 +818,157 @@ final class SettingsMenu {
         list.addView(r);
     }
 
-    // The brightness slider, like the mockup: sun, slider, %. Commits on release (rounded to 5,
-    // like the old steppers); the label follows the thumb live.
-    private void brightnessRow() {
+    // A segmented pill, like the approved frame 06: one row with an icon, a title and a dim
+    // subtitle, and a pill on the right whose selected segment is the theme gradient with
+    // white text. Tapping a segment applies it at once and re-renders the page. No "?" circles:
+    // the help is the subtitle line under the label, like the frame.
+    private void segmentedRow(int icon, String title, String subtitle, String[] options, IntSupplier get,
+            IntConsumer set) {
         LinearLayout r = new LinearLayout(activity);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(14), dp(10), dp(14), dp(10));
+        r.setPadding(dp(14), dp(12), dp(14), dp(12));
         r.setBackground(plate(ROW, 1, 2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(4), 0, 0);
         r.setLayoutParams(lp);
-        TextView sun = text("\u2600\uFE0E", 22, GOLD, false);
-        sun.setPadding(0, 0, dp(10), 0);
-        r.addView(sun);
+        if (icon != 0) r.addView(iconView(icon, GOLD), new LinearLayout.LayoutParams(dp(28), dp(28)));
+        LinearLayout labels = new LinearLayout(activity);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        if (icon != 0) labels.setPadding(dp(10), 0, 0, 0);
+        labels.addView(text(title, 16, CREAM, false));
+        if (subtitle != null) {
+            TextView s = text(subtitle, 13, DIM, false);
+            s.setPadding(0, dp(2), 0, 0);
+            labels.addView(s);
+        }
+        r.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout pill = new LinearLayout(activity);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setBackground(plate(ROW, 1, 15));
+        pill.setPadding(dp(2), dp(2), dp(2), dp(2));
+        int cur = get.getAsInt();
+        for (int i = 0; i < options.length; i++) {
+            final int k = i;
+            TextView o = text(options[i], 13, i == cur ? CREAM : DIM, i == cur);
+            o.setPadding(dp(8), dp(6), dp(8), dp(6));
+            o.setGravity(Gravity.CENTER);
+            if (i == cur) o.setBackground(chamferActive(dp(1), dp(6)));
+            o.setOnClickListener(v -> {
+                if (k != get.getAsInt()) {
+                    set.accept(k);
+                    changed();
+                    build();
+                }
+            });
+            pill.addView(o);
+        }
+        r.addView(pill);
+        list.addView(r);
+    }
+
+    // A slider row, like the approved frames: icon + title + dim subtitle on the left, a
+    // gradient track with a gradient knob in the middle, the live value in cyan on the right.
+    // Commits on release (rounded to step); the label follows the thumb live.
+    private void sliderRow(int icon, String title, String subtitle, int min, int max, int step,
+            IntSupplier get, IntConsumer set) {
+        LinearLayout r = new LinearLayout(activity);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(14), dp(12), dp(14), dp(12));
+        r.setBackground(plate(ROW, 1, 2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, 0);
+        r.setLayoutParams(lp);
+        if (icon != 0) r.addView(iconView(icon, GOLD), new LinearLayout.LayoutParams(dp(28), dp(28)));
+        LinearLayout labels = new LinearLayout(activity);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        if (icon != 0) labels.setPadding(dp(10), 0, 0, 0);
+        labels.addView(text(title, 16, CREAM, false));
+        if (subtitle != null) {
+            TextView s = text(subtitle, 13, DIM, false);
+            s.setPadding(0, dp(2), 0, 0);
+            labels.addView(s);
+        }
+        r.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         SeekBar bar = new SeekBar(activity);
-        bar.setMax(100);
-        int cur = iniNumber("color_brightness");
-        bar.setProgress(cur);
-        final TextView pct = text(cur + " %", 16, GOLD, false);
-        pct.setPadding(dp(10), 0, 0, 0);
+        bar.setMax(max - min);
+        int cur = Math.max(min, Math.min(max, get.getAsInt()));
+        bar.setProgress(cur - min);
+        bar.setProgressTintList(ColorStateList.valueOf(GOLD));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF3A3A4A));
+        GradientDrawable thumb = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] {EDGE, GOLD});
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setSize(dp(22), dp(22));
+        bar.setThumb(thumb);
+        final TextView val = text(String.valueOf(cur), 16, GOLD, true);
+        val.setPadding(dp(10), 0, 0, 0);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
-                pct.setText(p + " %");
+                val.setText(String.valueOf(min + p));
             }
             public void onStartTrackingTouch(SeekBar s) {
             }
             public void onStopTrackingTouch(SeekBar s) {
-                int v = (s.getProgress() + 2) / 5 * 5;
-                if (v > 100) v = 100;
-                s.setProgress(v);
-                ini.set("color_brightness", v == 0 ? null : String.valueOf(v));
-                pct.setText(v + " %");
+                int v = min + s.getProgress();
+                v = Math.max(min, Math.min(max, (v + step / 2) / step * step));
+                s.setProgress(v - min);
+                set.accept(v);
+                val.setText(String.valueOf(v));
                 changed();
             }
         });
         r.addView(bar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        r.addView(pct);
+        r.addView(val);
         list.addView(r);
+    }
+
+    // A navigation card, like the approved frames' "Cheats, saves e mais" / "MOD UI": icon +
+    // title + dim subtitle, and "Abrir ›" in cyan on the right.
+    private void navCard(int icon, String title, String subtitle, Runnable open) {
+        LinearLayout r = new LinearLayout(activity);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(14), dp(12), dp(14), dp(12));
+        r.setBackground(plate(ROW, 1, 2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, 0);
+        r.setLayoutParams(lp);
+        if (icon != 0) r.addView(iconView(icon, GOLD), new LinearLayout.LayoutParams(dp(28), dp(28)));
+        LinearLayout labels = new LinearLayout(activity);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        if (icon != 0) labels.setPadding(dp(10), 0, 0, 0);
+        labels.addView(text(title, 16, CREAM, false));
+        if (subtitle != null) {
+            TextView s = text(subtitle, 13, DIM, false);
+            s.setPadding(0, dp(2), 0, 0);
+            labels.addView(s);
+        }
+        r.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        r.addView(text(tr("Open", "打开") + "  ›", 16, GOLD, true));
+        r.setOnClickListener(v -> open.run());
+        list.addView(r);
+    }
+
+    // A nav card that opens a page of rows one level down (the rail icon takes you back)
+    private void pageCard(int icon, String title, String subtitle, Runnable builder) {
+        navCard(icon, title, subtitle, () -> {
+            page = builder;
+            buildList();
+            scroll.scrollTo(0, 0);
+        });
+    }
+
+    // The brightness slider, like the approved frame 05: "Brilho", a gradient track with a
+    // gradient knob, and the live value in cyan. The picture filter's brightness, 0-100.
+    private void brightnessRow() {
+        sliderRow(R.drawable.ic_rail_brightness, tr("Brightness", "亮度"), null, 0, 100, 5,
+                () -> iniNumber("color_brightness"),
+                v -> ini.set("color_brightness", v == 0 ? null : String.valueOf(v)));
     }
 
     // The Optimization profile, derived from the switches themselves (so the two screens never disagree),
@@ -819,11 +982,13 @@ final class SettingsMenu {
         if ("mali".equals(profile)) return 1;
         if ("torradeira".equals(profile)) return 2;
         if ("original".equals(profile)) return 0;
-        if ("540p".equals(profile)) return 0;  // (no 540p row on this page; it read as Original before too)
+        if ("540p".equals(profile)) return 3;
         if (lowEnd() == 2) return 2;
         if (lowEnd() == 1 && has("fps_30") && !has("fast_textures") && !has("no_shadows")
                 && has("dynres_re6") && has("gpu_unswizzle") && has("vertex_cache_128")
                 && !has("single_thread_pipelines")) return 1;
+        if (lowEnd() == 1 && has("resolution_540") && has("fps_30") && has("no_shadows")
+                && !has("fast_textures") && has("dynres_re6")) return 3;
         return 0;
     }
 
@@ -837,6 +1002,7 @@ final class SettingsMenu {
     //     360p over an explicit 540p pick (Eai, 2026-12-05: he picked 540p + Mali and the
     //     game still booted 360p, because setLowEnd(2) here forced resolution_360).
     //   Torradeira (v == 2): 360p, 30 fps locked, no shadows, fast textures, brightness 20.
+    //   Equilibrado 540p (v == 3): 540p, 30 fps locked, no shadows, fast textures off.
     // The Dynamic resolution switch on this page still turns the governor off by hand; the
     // other bundle switches stay on unless the player turns them off by hand too.
     private void applyOptProfile(int v) {
@@ -862,24 +1028,25 @@ final class SettingsMenu {
             // Leaving Torradeira (brightness 20) for Mali puts back the brightness you had.
             if (was == 2 || "torradeira".equals(wasProfile))
                 ini.set("color_brightness", ini.get("low_end_prev_bright"));
+        } else if (v == 3) {
+            // Equilibrado 540p: the middle step between Torradeira 360p and 720p — 540p, 30 fps
+            // locked, no shadows, fast textures off (accuracy over speed), the bundle on.
+            saveLowEndPrev();
+            ini.set("low_end", "1");
+            choose(RESOLUTIONS, "resolution_540");
+            choose(FPS_CAPS, "fps_30");
+            put("no_shadows", true);
+            put("fast_textures", false);
+            // Leaving Torradeira (brightness 20) for 540p puts back the brightness you had.
+            if (was == 2 || "torradeira".equals(wasProfile))
+                ini.set("color_brightness", ini.get("low_end_prev_bright"));
         } else {
             setLowEnd(2);  // (360p, slow caps to 30, fast textures on, brightness 20 when it was 0, bundle on)
             put("no_shadows", true);
             choose(FPS_CAPS, "fps_30");  // (30 locked, even when the cap was above 30)
         }
         applyBundle();
-        ini.set("opt_profile", v == 1 ? "mali" : v == 2 ? "torradeira" : "original");
-    }
-
-    // The FPS row of the Optimization page: locked at 30 on a known Mali GPU when the cap really
-    // is 30 (the Mali and Torradeira profiles), else the cap in force (Original restores yours).
-    private String fpsText() {
-        if (gpu.known && gpu.vendor == 0x13B5 && "fps_30".equals(chosen(FPS_CAPS)))
-            return tr("30 FPS locked on this GPU - ", "此 GPU 上锁定 30 帧 - ")
-                    + (gpu.name.isEmpty() ? "Mali-G57" : gpu.name);
-        String cap = chosen(FPS_CAPS);
-        return cap.isEmpty() ? tr("No frame rate limit: the game decides.", "无帧率限制：由游戏决定。")
-                : tr("Frame rate limit: ", "帧率上限：") + cap.replace("fps_", "").replace("60fps", "60") + " FPS";
+        ini.set("opt_profile", v == 1 ? "mali" : v == 2 ? "torradeira" : v == 3 ? "540p" : "original");
     }
 
     private String pipelineCacheSize() {
@@ -1008,11 +1175,6 @@ final class SettingsMenu {
                         + "your controls as player 1's Pro Controller. Much more work for the GPU: for strong phones. Takes "
                         + "effect on the next start.", "使用主机的电视模式（1080p 输出，像素约为掌机的两倍），控制器作为玩家一的 Pro 手柄。GPU 负载较高，下次启动生效。"),
                 "dock_mode", false);
-        flag(tr("FSR upscaling", "FSR 超分辨率"),
-                tr("AMD FSR 1 takes the 720p picture to the screen sharper than a plain scale. Off: linear scaling, a "
-                        + "little cheaper.", "使用 AMD FSR 1 将 720p 画面放大至屏幕。关闭后采用开销较低的线性缩放。"),
-                "no_fsr", true);
-
         header(tr("Picture", "图像"));
         final String[] caps = FPS_CAPS;
         choice(tr("FPS limit", "帧率上限"),
@@ -1047,10 +1209,13 @@ final class SettingsMenu {
 
     private void buildGraphics() {
         header(tr("Effects", "特效"));
-        flag(tr("Shadows", "阴影"),
-                tr("Those of the characters, enemies and scenery. Off, the shadow maps aren't drawn: less work for a weak "
-                        + "GPU. Applies at once.", "绘制角色、敌人及场景的阴影。关闭后不绘制阴影贴图，可减少 GPU 负载。立即生效。"),
-                "no_shadows", true);
+        iconToggleRow(R.drawable.ic_rail_image, tr("Shadows", "阴影"),
+                tr("Shadow maps (cost 15–22 FPS)", "阴影贴图（消耗 15–22 帧）"),
+                !has("no_shadows"), v -> put("no_shadows", v == 0));
+        segmentedRow(R.drawable.ic_rail_gear, tr("FSR", "FSR"),
+                tr("AMD FSR 1: a sharper 720p picture on screen", "AMD FSR 1：屏幕上的 720p 画面更清晰"),
+                new String[] {tr("Off", "关"), tr("On", "开")},
+                () -> has("no_fsr") ? 0 : 1, v -> put("no_fsr", v == 0));
         flag(tr("Fast depth test", "快速深度测试"),
                 tr("The colour pass skips hidden pixels earlier (it uses the depth test the GPU can reject fast with), "
                         + "which can give a few more FPS, mostly on Adreno. Cut-out surfaces (leaves, fences, hair) keep the "
@@ -1114,6 +1279,32 @@ final class SettingsMenu {
                                 + "one). Off by default, for the same reason. Takes effect on the next start.", "每次绘制时设置顶点布局，便于不同网格共享管线。部分驱动存在兼容问题，默认关闭。下次启动生效。"),
                         "vertex_input_state", false);
         }
+    }
+
+    // ---- Audio (the approved frame 07): the game volume slider. ----
+    // "Volume do jogo", approved by Eai 2026-12-05. The slider writes game_volume (0-100,
+    // default 80) to mhr.ini — but the native side does NOT read any volume key yet (no consumer
+    // in runtime/src/nnsdk/ini.h or the audio output; Eden's own volume setting is not wired
+    // to this port), so the slider is saved and shown, and the note says so plainly. Wiring it
+    // needs a native change (gain in the audio output), a separate job.
+    private void buildAudio() {
+        pageTitle(tr("Audio", "音频").toUpperCase(), tr("Audio settings", "音频设置"));
+        header(tr("Audio", "音频"));
+        sliderRow(R.drawable.ic_rail_volume, tr("Game volume", "游戏音量"),
+                tr("Music and effects", "音乐与音效"), 0, 100, 5,
+                () -> {
+                    String v = ini.get("game_volume");
+                    try {
+                        int n = v == null ? 80 : Integer.parseInt(v.trim());
+                        return n < 0 || n > 100 ? 80 : n;
+                    } catch (NumberFormatException e) {
+                        return 80;
+                    }
+                },
+                v -> ini.set("game_volume", v == 80 ? null : String.valueOf(v)));
+        note(tr("Saved in mhr.ini. The game does not apply this volume yet: the native side has no volume "
+                + "control to read it, so it waits for a native change.",
+                "已保存到 mhr.ini。游戏暂未使用此音量：原生侧没有可读取的音量控制，需等待原生支持。"));
     }
 
     // ---- GPU driver and frame generation (Drivers: the same files as the first-start screen, DriverActivity) ----------
@@ -1314,6 +1505,19 @@ final class SettingsMenu {
                 tr("No background threads or warm-up: more stutter, but some drivers crash building several at once "
                         + "(PowerVR is like that by itself). Takes effect on the next start.", "关闭后台编译及预热，可能增加卡顿，适用于并行编译会崩溃的驱动。PowerVR 默认启用。下次启动生效。"),
                 "single_thread_pipelines", false);
+        header(tr("Pipeline cache", "管线缓存"));
+        action(tr("Clear pipeline cache", "清除管线缓存"),
+                tr("Deletes the driver pipeline cache (pipelines.bin) and the warm-up records: the next start rebuilds "
+                        + "them, so use it only if a pipeline build keeps crashing.",
+                        "删除驱动管线缓存（pipelines.bin）及预热记录：下次启动会重新生成，仅在管线编译持续崩溃时使用。"),
+                () -> {
+                    if (folder != null) {
+                        new File(folder, "pipelines.bin").delete();
+                        new File(folder, "pipelines_estado.bin").delete();
+                    }
+                    build();
+                });
+        note(tr("Pipeline cache: ", "管线缓存：") + pipelineCacheSize());
     }
 
     // The game's Local Play over IP (runtime/src/nnsdk/ldn.cpp). On the same Wi-Fi a search finds the hosts by
@@ -1759,9 +1963,9 @@ final class SettingsMenu {
 
     private void buildTouch() {
         header(tr("Touch controls", "触控"));
-        toggle(tr("On-screen controls", "显示虚拟手柄"),
+        iconToggleRow(R.drawable.ic_rail_gamepad, tr("On-screen controls", "显示虚拟手柄"),
                 tr("The buttons and sticks over the game. Off, only the gear stays, to come back here.", "在游戏画面上显示按键和摇杆。关闭后保留齿轮按钮，可从那里重新打开设置。"),
-                () -> cfg.touchOn ? 1 : 0, v -> cfg.touchOn = v != 0);
+                cfg.touchOn, v -> cfg.touchOn = v != 0);
         toggle(tr("Hide with a controller", "接上手柄时隐藏"),
                 tr("Once a game controller is used the touch controls are hidden (the gear stays); they come back when "
                         + "it's disconnected or you touch an empty spot of the screen.", "使用实体手柄后自动隐藏触屏按键（保留齿轮按钮）；断开手柄或用手指点一下屏幕空白处即可恢复。"),
@@ -1770,7 +1974,7 @@ final class SettingsMenu {
                 tr("Hold a finger still on an empty spot for a moment: the touch controls hide (for a cutscene, a "
                         + "screenshot); the same again shows them.", "在空白处按住不动片刻即可隐藏触屏按键（看过场、截图时），再长按一次即可重新显示。"),
                 () -> cfg.holdToHide ? 1 : 0, v -> cfg.holdToHide = v != 0);
-        number(tr("Opacity", "不透明度"), tr("How much of the game shows through the controls.", "调整透过控件看到游戏画面的程度。"), 20, 100, 5, " %", () -> cfg.opacity, v -> cfg.opacity = v);
+        sliderRow(R.drawable.ic_rail_image, tr("Opacity", "不透明度"), tr("How much of the game shows through the controls.", "调整透过控件看到游戏画面的程度。"), 20, 100, 5, () -> cfg.opacity, v -> cfg.opacity = v);
         number(tr("Size", "大小"), tr("All controls at once. Each one also has its own, in Edit layout.", "统一调整所有控件大小。可在「编辑布局」中单独调整各个控件。"), 60, 160, 5, " %", () -> cfg.size,
                 v -> cfg.size = v);
         choice(tr("Vibration", "振动"), tr("A short tap when a control is pressed.", "按下控件时给予短暂的振动反馈。"),
@@ -2443,77 +2647,19 @@ final class SettingsMenu {
     // What the last export or convert did, shown at the top of Saves (GameActivity sets it)
     static String saveMessage;
 
-    // More enemies (re6_enemies.cpp): enemy_mult = 2 or 3 in mhr.ini, read when the game starts
-    private void buildEnemies() {
-        header(tr("Enemies", "敌人"));
-        String[] mults = {tr("Off", "关"), "×2", "×3", "×4", "×5", "×6"};
-        choice(tr("More enemies", "多倍敌人"), tr("Every stage's ordinary enemies (zombies, J'avo, dogs) two to six times over: "
-                + "bosses, allies and civilians stay as they are. In the story and in Mercenaries. Each stage is made the "
-                + "first time you enter it (a few seconds more loading) and kept in the data folder. ×4 and up is a lot: "
-                + "slower phones may drop frames. For co-op, both players need the same setting. Applies from the next stage, checkpoint or load.",
-                "剧情和佣兵模式里各关卡的普通敌人（僵尸、J'avo、狗）变成 2～6 倍；头目、友军和平民不变。每个关卡第一次进入时生成（读取多几秒），之后保存在数据文件夹。×4 以上敌人非常多，性能较弱的设备可能掉帧。联机时双方要设成一样。从下一次进入关卡、到达检查点或读档时生效，不用重启。"),
-                mults, () -> {
-                    String v = ini.get("enemy_mult");
-                    try {
-                        int n = v == null ? 1 : Integer.parseInt(v.trim());
-                        return n >= 2 && n <= 6 ? n - 1 : 0;
-                    } catch (NumberFormatException e) {
-                        return 0;
-                    }
-                }, v -> ini.set("enemy_mult", v == 0 ? null : String.valueOf(v + 1)));
-    }
-
-    // The game's own vibration (hid_vibration.cpp): game_vibration = 1..3 in mhr.ini, read once a second; off by default
-    private void buildVibration() {
-        header(tr("Vibration", "震动"));
-        String[] levels = {tr("Off", "关"), tr("Weak", "弱"), tr("Medium", "中"), tr("Strong", "强")};
-        choice(tr("Game vibration", "游戏震动"), tr("The game's rumble (shots, hits, explosions): on the controller in use "
-                + "when it has a motor, else on the device itself. If the game's own options turn vibration off, there is "
-                + "none here either. Applies at once.",
-                "游戏本身的震动（开枪、受伤、爆炸等）：正在用的手柄有马达时在手柄上震动，否则由设备本身震动。游戏自己的选项里如果关掉了振动，这里也不会震。立即生效。"),
-                levels, () -> {
-                    String v = ini.get("game_vibration");
-                    try {
-                        int n = v == null ? 0 : Integer.parseInt(v.trim());
-                        return n < 0 || n > 3 ? 0 : n;
-                    } catch (NumberFormatException e) {
-                        return 0;
-                    }
-                }, v -> ini.set("game_vibration", v == 0 ? null : String.valueOf(v)));
-    }
-
-    // The built-in cheats (re6_cheats.cpp): switches in mhr.ini, read by the game once a second
-    private void buildCheats() {
-        header(tr("Cheats", "作弊"));
-        note(tr("They apply at once, on this device. In local play the player who joins plays with the host's cheats "
-                + "(a message says so; they follow when the host changes them) and gets their own back on leaving. Back "
-                + "up your save first. Cheats from mod folders are under Mods & Cheats.",
-                "立即生效，作用于本机。局域网联机时，加入方会跟随房主的作弊设置（会有提示，房主中途更改也会跟着变），离开后恢复自己的设置。使用前建议先备份存档。模组文件夹里的金手指在「模组与金手指」里。"));
-        header(tr("Weapons", "武器"));
-        flag(tr("Unlimited ammo", "无限弹药"), tr("Guns stay loaded: each shot is put back (you and your partner). Grenades aren't affected.", "枪的弹匣保持满：每射一发就补回一发（你和搭档），不用换弹。手雷等投掷物不受影响。"), "re6_cheat_ammo", false);
-        flag(tr("Rapid fire", "快速射击"), tr("Guns fire as fast as you press.", "按多快就射多快。"), "re6_cheat_rapid", false);
-        flag(tr("One-hit kills", "一击必杀"), tr("Any real hit on an enemy is lethal (not on you, your partner or other players), bosses too. One the story still needs alive is kept alive by the game itself, as with any huge hit.", "对敌人的任何一次真实伤害都致命（你、搭档和其他玩家除外），头目也一样。剧情还需要活着的敌人由游戏自己保护，和打出超高伤害时一样。"), "re6_cheat_onehit", false);
-        header(tr("Character", "角色"));
-        flag(tr("Unlimited health", "无限生命"), tr("Health stays full (you and your partner).", "生命值保持全满（你和搭档）。"), "re6_cheat_health", false);
-        flag(tr("Unlimited stamina", "无限体力"), tr("Stamina stays full: melee and dodges without running out.", "体力保持全满，体术和闪避不会耗尽。"), "re6_cheat_stamina", false);
-        flag(tr("Enemies can't grab", "敌人不会抓人"), tr("Zombies and others don't grab you.", "僵尸等敌人不会抓住你。"), "re6_cheat_nograb", false);
-        header(tr("Extra Content", "额外内容"));
-        flag(tr("Clock doesn't run down", "倒计时不减少"), tr("The countdown in The Mercenaries and the other Extra Content modes stops going down; time bonuses still add to it. Leave the stage from the pause menu when you are done.", "佣兵模式等额外内容里的倒计时不再减少，捡到的加时仍然会加上。打完需要从暂停菜单退出关卡。"), "re6_cheat_time", false);
-        note(tr("Weapon and grab cheats: the community's Atmosphere codes for this game version (switch-cheats-db). Health "
-                + "and stamina: offsets from the community's codes by xtatu, ZiT866, gamerjin and Marloondx.",
-                "武器和防抓取：来自社区为本游戏版本制作的 Atmosphere 金手指（switch-cheats-db）。生命和体力：使用了 xtatu、ZiT866、gamerjin、Marloondx 金手指中的数据位置。"));
-    }
-
-    // Aim assist (re6_aim.cpp): lock on when aiming starts; aim_assist = 1..3 (the cone) in mhr.ini, read once a second
+    // ---- Mira (the approved frame 06): every option a modeled control, zero old
+    // "Desligado ▾ ?" rows. Segmented pills, each row with its own icon and the help as a dim
+    // subtitle line under the label — no "?" circles. Sections MIRA / INIMIGOS / VIBRAÇÃO / MAIS,
+    // plus the "Cheats, saves e mais" nav card (cheats + saves live one level down).
     private void buildAim() {
+        pageTitle(tr("Aim", "瞄准").toUpperCase(), tr("Aim settings", "瞄准设置"));
         header(tr("Aiming", "瞄准"));
         String[] levels = {tr("Off", "关"), tr("Weak", "弱"), tr("Medium", "中"), tr("Strong", "强")};
-        choice(tr("Aim assist", "辅助瞄准"), tr("Raising the gun (ZL) snaps the crosshair to the head of the "
-                + "enemy nearest it, and it follows that enemy while you aim. As soon as you move the right stick or "
-                + "swipe the screen, the aim is all yours: the assist stays off until you raise the gun again. Weak / "
-                + "medium / strong: snap reach 10 / 20 / 35 degrees, follow 50 / 80 / 100 %. Only on this device. "
-                + "Applies at once.",
-                "举枪（ZL）时准星吸附到离它最近的敌人头部，并在举枪期间跟随。你一推右摇杆或滑屏，瞄准就完全交给你，本次举枪内辅助瞄准不再生效，下次举枪才重新生效。弱 / 中 / 强：吸附范围 10° / 20° / 35°，跟随力度 50% / 80% / 100%。只影响本机。立即生效。"),
+        // Aim assist (re6_aim.cpp): lock on when aiming starts; aim_assist = 1..3 (the cone) in
+        // mhr.ini, read once a second. Weak / medium / strong: snap reach 10 / 20 / 35 degrees,
+        // follow 50 / 80 / 100 %. Moving the right stick or swiping hands the aim back to you.
+        segmentedRow(R.drawable.ic_rail_target, tr("Aim assist", "辅助瞄准"),
+                tr("The crosshair sticks to the head when raising the gun (ZL)", "举枪（ZL）时准星吸附到敌人头部"),
                 levels, () -> {
                     String v = ini.get("aim_assist");
                     try {
@@ -2523,11 +2669,86 @@ final class SettingsMenu {
                         return 0;
                     }
                 }, v -> ini.set("aim_assist", v == 0 ? null : String.valueOf(v)));
-        flag(tr("Motion sensor", "体感（陀螺仪）"), tr("Turning and tilting the device aims, like detached Joy-Con: the "
-                + "game sees player 1 as a Joy-Con pair (it aims by motion only with Joy-Con). Game version 1.0.2; turn "
-                + "MOTION CONTROLS on in the game's options. Button prompts may show Joy-Con. Restart the game to apply.",
-                "转动、倾斜设备来瞄准，效果和拆下的 Joy-Con 一样：游戏会把 1 号手柄当成一对 Joy-Con（它只在 Joy-Con 下支持体感瞄准）。需要游戏 1.0.2 版，并在游戏选项里打开 MOTION CONTROLS。按键提示可能显示为 Joy-Con 样式。重启游戏后生效。"),
-                "motion_sensor", false);
+        // Motion sensor: turning and tilting the device aims, like detached Joy-Con. Game version
+        // 1.0.2; turn MOTION CONTROLS on in the game's options. Restart the game to apply.
+        segmentedRow(R.drawable.ic_rail_gamepad, tr("Motion sensor", "体感（陀螺仪）"),
+                tr("Turn and tilt the phone to aim, like a Joy-Con", "转动、倾斜手机来瞄准，像 Joy-Con 一样"),
+                new String[] {tr("Off", "关"), tr("On", "开")},
+                () -> has("motion_sensor") ? 1 : 0, v -> put("motion_sensor", v != 0));
+        header(tr("Enemies", "敌人"));
+        // More enemies (re6_enemies.cpp): enemy_mult = 2 in mhr.ini, read when the game starts.
+        // On is ×2; a multiplier set before (×3–×6) is kept while it stays on.
+        segmentedRow(R.drawable.ic_rail_people, tr("More enemies", "多倍敌人"),
+                tr("Zombies, J'avo and dogs two to six times over", "僵尸、J'avo 和狗变成 2～6 倍"),
+                new String[] {tr("Off", "关"), tr("On", "开")},
+                () -> {
+                    String v = ini.get("enemy_mult");
+                    try {
+                        int n = v == null ? 1 : Integer.parseInt(v.trim());
+                        return n >= 2 && n <= 6 ? 1 : 0;
+                    } catch (NumberFormatException e) {
+                        return 0;
+                    }
+                }, v -> {
+                    if (v == 0) {
+                        ini.set("enemy_mult", null);
+                    } else {
+                        String cur = ini.get("enemy_mult");
+                        try {
+                            int n = cur == null ? 1 : Integer.parseInt(cur.trim());
+                            if (n < 2 || n > 6) ini.set("enemy_mult", "2");
+                        } catch (NumberFormatException e) {
+                            ini.set("enemy_mult", "2");
+                        }
+                    }
+                });
+        header(tr("Vibration", "震动"));
+        // The game's own vibration (hid_vibration.cpp): game_vibration = 1..3 in mhr.ini, read once
+        // a second; off by default. Rumble on the controller in use when it has a motor, else the device.
+        segmentedRow(R.drawable.ic_rail_vibrate, tr("Game vibration", "游戏震动"),
+                tr("Rumble from the game on the controller in use", "正在用的手柄（或设备）随游戏震动"),
+                levels, () -> {
+                    String v = ini.get("game_vibration");
+                    try {
+                        int n = v == null ? 0 : Integer.parseInt(v.trim());
+                        return n < 0 || n > 3 ? 0 : n;
+                    } catch (NumberFormatException e) {
+                        return 0;
+                    }
+                }, v -> ini.set("game_vibration", v == 0 ? null : String.valueOf(v)));
+        header(tr("More", "更多"));
+        pageCard(R.drawable.ic_rail_biohazard, tr("Cheats, saves and more", "作弊、存档及更多"),
+                tr("Unlimited ammo and health, backups and restores", "无限弹药、无限生命、备份与恢复"),
+                this::buildCheatsAndSaves);
+    }
+
+    // Cheats + saves, one level down from the Mira page (the frame's nav card)
+    private void buildCheatsAndSaves() {
+        buildCheats();
+        buildSaves();
+    }
+
+    // The built-in cheats (re6_cheats.cpp): switches in mhr.ini, read by the game once a second.
+    // Same modeled language as the Mira page: toggle pills with the help as a subtitle line.
+    private void buildCheats() {
+        header(tr("Cheats", "作弊"));
+        note(tr("They apply at once, on this device. In local play the player who joins plays with the host's cheats "
+                + "(a message says so; they follow when the host changes them) and gets their own back on leaving. Back "
+                + "up your save first. Cheats from mod folders are under Mods & Cheats.",
+                "立即生效，作用于本机。局域网联机时，加入方会跟随房主的作弊设置（会有提示，房主中途更改也会跟着变），离开后恢复自己的设置。使用前建议先备份存档。模组文件夹里的金手指在「模组与金手指」里。"));
+        header(tr("Weapons", "武器"));
+        iconToggleRow(0, tr("Unlimited ammo", "无限弹药"), tr("Guns stay loaded: each shot is put back (you and your partner). Grenades aren't affected.", "枪的弹匣保持满：每射一发就补回一发（你和搭档），不用换弹。手雷等投掷物不受影响。"), has("re6_cheat_ammo"), v -> put("re6_cheat_ammo", v != 0));
+        iconToggleRow(0, tr("Rapid fire", "快速射击"), tr("Guns fire as fast as you press.", "按多快就射多快。"), has("re6_cheat_rapid"), v -> put("re6_cheat_rapid", v != 0));
+        iconToggleRow(0, tr("One-hit kills", "一击必杀"), tr("Any real hit on an enemy is lethal (not on you, your partner or other players), bosses too. One the story still needs alive is kept alive by the game itself, as with any huge hit.", "对敌人的任何一次真实伤害都致命（你、搭档和其他玩家除外），头目也一样。剧情还需要活着的敌人由游戏自己保护，和打出超高伤害时一样。"), has("re6_cheat_onehit"), v -> put("re6_cheat_onehit", v != 0));
+        header(tr("Character", "角色"));
+        iconToggleRow(0, tr("Unlimited health", "无限生命"), tr("Health stays full (you and your partner).", "生命值保持全满（你和搭档）。"), has("re6_cheat_health"), v -> put("re6_cheat_health", v != 0));
+        iconToggleRow(0, tr("Unlimited stamina", "无限体力"), tr("Stamina stays full: melee and dodges without running out.", "体力保持全满，体术和闪避不会耗尽。"), has("re6_cheat_stamina"), v -> put("re6_cheat_stamina", v != 0));
+        iconToggleRow(0, tr("Enemies can't grab", "敌人不会抓人"), tr("Zombies and others don't grab you.", "僵尸等敌人不会抓住你。"), has("re6_cheat_nograb"), v -> put("re6_cheat_nograb", v != 0));
+        header(tr("Extra Content", "额外内容"));
+        iconToggleRow(0, tr("Clock doesn't run down", "倒计时不减少"), tr("The countdown in The Mercenaries and the other Extra Content modes stops going down; time bonuses still add to it. Leave the stage from the pause menu when you are done.", "佣兵模式等额外内容里的倒计时不再减少，捡到的加时仍然会加上。打完需要从暂停菜单退出关卡。"), has("re6_cheat_time"), v -> put("re6_cheat_time", v != 0));
+        note(tr("Weapon and grab cheats: the community's Atmosphere codes for this game version (switch-cheats-db). Health "
+                + "and stamina: offsets from the community's codes by xtatu, ZiT866, gamerjin and Marloondx.",
+                "武器和防抓取：来自社区为本游戏版本制作的 Atmosphere 金手指（switch-cheats-db）。生命和体力：使用了 xtatu、ZiT866、gamerjin、Marloondx 金手指中的数据位置。"));
     }
 
     // RE6's save is the Switch's own save folder (save/SAVEDATA): it's zipped as it is, and backed up and restored as a
@@ -2582,7 +2803,7 @@ final class SettingsMenu {
     private void buildMods() {
         header(tr("Mods", "MOD"));
         if (GameActivity.luaBuild(activity)) {
-            action(tr("MOD UI", "MOD 界面"), tr("Open script controls.", "打开 MOD 脚本的控制界面。"), () -> {
+            navCard(R.drawable.ic_rail_biohazard, tr("MOD UI", "MOD 界面"), tr("Open script controls.", "打开 MOD 脚本的控制界面。"), () -> {
                 dialog.dismiss();
                 activity.showModUi();
             });
@@ -2951,6 +3172,8 @@ final class SettingsMenu {
         // Optimization page (2026-12-05): the dynamic resolution governor, the small vertex cache, the
         // per-frame deswizzle budget and the warm-up after a load.
         "dynres_re6", "vertex_cache_128", "upload_budget", "warmup_on_load",
+        // Audio (2026-12-05): the game volume slider writes game_volume to mhr.ini.
+        "game_volume",
     };
 
     private boolean has(String name) {

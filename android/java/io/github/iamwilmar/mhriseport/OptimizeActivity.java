@@ -3,18 +3,16 @@ package io.github.iamwilmar.mhriseport;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.content.Intent;
+import android.graphics.PorterDuff;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
-import android.text.SpannableStringBuilder;
-import android.text.Spanned;
-import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -69,13 +67,16 @@ public final class OptimizeActivity extends Activity {
 
     // Neon Biohazard (2026-12-05, approved by Eai from the mockups): near-black glass, a gradient border
     // running EDGE -> GOLD (graffiti violet -> ice cyan, SettingsMenu), cut corners, white stencil titles
-    private static final int WINE = 0xFF07070D, PANEL = 0xF20C0C18, LIT = 0xFF2A1F4D, BRONZE = 0xFF1A1030;
+    private static final int WINE = 0xFF07070D, PANEL = 0xF20C0C18, ROW = 0xFF14141F, LIT = 0xFF2A1F4D, BRONZE = 0xFF1A1030;
     private static final int EDGE = SettingsMenu.EDGE, GOLD = SettingsMenu.GOLD, CREAM = SettingsMenu.CREAM;
     private static final int DIM = 0xFF9A93B8, GOOD = 0xFF22D3EE;
 
     private boolean chinese, portuguese, manual, busy, maliGpu, rebuildAfterWork;
-    private File data;
-    private TextView report, status;
+    private File data, game;  // the data folder (mhr.ini) and the game folder (ExeFS/RomFS)
+    private DumpScanner.Result found;  // the game files of the game folder, once scanned
+    private boolean scanned;  // the background scan already ran (so refresh() does not rescan)
+    private TextView status, versionChip, statusStrip;
+    private LinearLayout detectedBox;
     private Button hideButton;
     private String doneMessage = "";
 
@@ -87,6 +88,8 @@ public final class OptimizeActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         manual = getIntent().getBooleanExtra("manual", false);
         data = readData();
+        game = readGameFolder();
+        found = data != null ? DumpScanner.load(data) : null;
         // Mali detection from <data>/gpu.txt (written by the runtime): only a known Mali GPU counts — before
         // the first start the GPU is unknown and nothing is hidden.
         GpuInfo gpu = GpuInfo.read(data);
@@ -122,6 +125,18 @@ public final class OptimizeActivity extends Activity {
         }
     }
 
+    // The game folder (files/game_folder.txt), or the data folder when it was never written
+    // (an install from before kept everything in the game folder)
+    private File readGameFolder() {
+        try {
+            String path = new String(Files.readAllBytes(new File(getFilesDir(), "game_folder.txt").toPath())).trim();
+            if (!path.isEmpty()) return new File(path);
+        } catch (IOException e) {
+            // (not there yet)
+        }
+        return data;
+    }
+
     private void launch() {
         startActivity(new Intent(this, GameActivity.class));
         overridePendingTransition(0, 0);
@@ -129,32 +144,51 @@ public final class OptimizeActivity extends Activity {
     }
 
     // ---- the page -------------------------------------------------------------------------------------------------------
-
+    // The merged pre-game screen (approved Figma frame 04, 2026-12-05): the file selection and
+    // the optimization screen are ONE screen now — no more SetupActivity result page in between.
+    // Left: the game and data folders (tappable rows that open the picker), the version chip,
+    // the detected files with their state, and the compact status strip. Right: the four profile
+    // cards (the active one gradient-filled with an ATIVO badge) and the big INICIAR JOGO button.
+    // Below the fold: the graphics toggles, the maintenance actions and the "show this screen"
+    // switch, as before. The old STATUS checklist panel and the long notes are gone.
     private void build() {
         int pad = dp(14);
         LinearLayout whole = new LinearLayout(this);
         whole.setOrientation(LinearLayout.VERTICAL);
         whole.setBackgroundColor(WINE);
 
+        // The top bar, like the frame: the port's name, the biohazard, the battery and the clock
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackground(plate(PANEL, 2, 6));
+        topBar.setPadding(dp(14), dp(10), dp(14), dp(10));
+        TextView port = text(tr("RESIDENT EVIL 6 • PORT ANDROID", "生化危机 6 • 安卓移植版", "RESIDENT EVIL 6 • PORT ANDROID"), 13, GOLD, true);
+        port.setLetterSpacing(0.08f);
+        topBar.addView(port, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView mark = text("\u2623\uFE0E", 18, GOLD, true);
+        mark.setPadding(dp(8), 0, dp(8), 0);
+        topBar.addView(mark);
+        topBar.addView(text(batteryAndTime(), 13, DIM, false));
+        LinearLayout topWrap = new LinearLayout(this);
+        topWrap.setOrientation(LinearLayout.VERTICAL);
+        topWrap.setPadding(pad * 2, pad, pad * 2, 0);
+        topWrap.addView(topBar);
+        whole.addView(topWrap);
+
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.VERTICAL);
-        top.setPadding(pad * 2, pad, pad * 2, dp(8));
+        top.setPadding(pad * 2, 0, pad * 2, dp(8));
         TextView title = text(tr("OPTIMIZATION", "优化", "OTIMIZAÇÃO"), 30, CREAM, true);
         title.setGravity(Gravity.CENTER);
         title.setLetterSpacing(0.12f);
         title.setShadowLayer(dp(6), 0, 0, GOLD);
         top.addView(title);
-        TextView style = text(tr("NEON BIOHAZARD • TACTICAL MODE", "霓虹生化 • 战术模式", "NEON BIOHAZARD • MODO TÁTICO"), 13, GOLD, true);
+        TextView style = text(tr("NEON BIOHAZARD • TACTICAL MODE", "霓虹生化 • 战术模式", "NEON BIOHAZARD • MODO TÁTICO") + " • V" + appVersion(), 13, GOLD, true);
         style.setGravity(Gravity.CENTER);
         style.setLetterSpacing(0.2f);
         style.setPadding(0, dp(2), 0, 0);
         top.addView(style);
-        TextView intro = text(tr("Last step before the game. “Equilibrado Mali” is the profile for this GPU: 30 fps, because 60 fps needs 16.6 ms a frame and this GPU takes about 35 ms.",
-                "启动游戏前的最后一步。“Mali 均衡”是这块 GPU 的配置：30 帧，因为 60 帧每帧需要 16.6 毫秒，而这块 GPU 需要约 35 毫秒。",
-                "Última etapa antes do jogo. “Equilibrado Mali” é o perfil desta GPU: 30 FPS, porque 60 FPS precisa de 16,6 ms por quadro e esta GPU leva cerca de 35 ms."), 14, CREAM, false);
-        intro.setGravity(Gravity.CENTER);
-        intro.setPadding(0, dp(4), 0, 0);
-        top.addView(intro);
         View rule = new View(this);
         rule.setBackgroundColor(EDGE);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1);
@@ -164,118 +198,148 @@ public final class OptimizeActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.HORIZONTAL);
+        body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(pad * 2, dp(4), pad * 2, pad);
         scroll.addView(body);
         whole.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
-        // left: the state, and what each thing is
+        // The two panels side by side (a phone is in landscape here)
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(LinearLayout.HORIZONTAL);
+        body.addView(cols);
+
+        // left: the files
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         left.setBackground(plate(PANEL, 2, 6));
         left.setPadding(dp(14), dp(10), dp(14), dp(10));
-        left.addView(text(tr("STATUS", "状态", "STATUS"), 13, GOLD, true));
-        report = text(data == null ? tr("No data folder chosen yet.", "尚未选择数据文件夹。", "Nenhuma pasta de dados escolhida ainda.") : "…",
-                13, CREAM, false);
-        report.setTypeface(Typeface.MONOSPACE);
-        report.setPadding(0, dp(6), 0, dp(6));
-        left.addView(report);
-        View line = new View(this);
-        line.setBackgroundColor(EDGE);
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1);
-        llp.topMargin = dp(4);
-        llp.bottomMargin = dp(8);
-        left.addView(line, llp);
-        TextView notes = text(tr(
-                "Equilibrado Mali (30 FPS) (recommended on this GPU): 30 fps, dynamic resolution (the load steps down to 0.75x/0.50x when the frame rate stays low), GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload budget, and pipeline warm-up back on. 60 fps is not offered on a Mali-G57: the log shows 25 fps average and 1% low of 9-15 at 60 fps on.\n\n"
-                        + "Equilibrado 540p: the middle step between Toaster 360p and 720p, with fast textures off, so the picture is sharper and darker areas grain less. The dark, grainy look of Toaster is mostly the 360p upscaled to a wide screen, with fast textures and no shadows or filtering — it is the cost of the frame rate, not a bug in the game.\n\n"
-                        + "Torradeira (360p): the plain low-end preset — 360p, no shadows, fast textures, 30 fps — now also with dynamic resolution, GPU texture unswizzle, 128 MB vertex cache, a per-frame texture upload budget and pipeline warm-up on. They are on by default; the Dynamic FPS button below turns the governor off. Equilibrado Mali is the same, plus single-thread pipelines off so warm-up can run. It is what the settings menu's Toaster switch does.\n\n"
-                        + "Original: no shadows, fast textures, no GPU read-back, 30 fps; the optimization bundle (dynamic resolution, GPU unswizzle, 128 MB vertex cache, upload budget, warm-up) on by default. In the logs, textures as ASTC froze the game for seconds and the CPU clock boost overheated the phone.\n\n"
-                        + "Shadows: they draw the scene twice, so they cost both the GPU and the CPU (15-22 fps on this GPU).\n\n"
-                        + "Dynamic resolution: when the frame rate stays below 25 for 5 seconds the load steps down to 0.75x (30 fps cap), and to 0.50x (shadows off) below 20; it only steps back up above 28 for 10 seconds. Heat steps it down the same way. RE6 has no live resolution control (its render size is fixed at start, unlike MH Rise), so this steps the render load instead — the resolution itself is chosen by the profile, for the next start.\n\n"
-                        + "Brighten (Toaster): picture brightness +20, for the dark 360p picture. It does not fix the grain, it only lifts the blacks.\n\n"
-                        + "Skipped pipelines: a pipeline whose build crashed the driver is skipped from then on, so its objects are not drawn (missing arms, faces). Clearing the list makes the game try them again.\n\n"
-                        + "Shader cache: it is what keeps new shaders from stuttering. Clear it only if it is corrupt. Pipeline cache: the driver cache (~67 MB) is saved in the background, at most every 10 min on Mali; clearing it only makes the next start rebuild it.",
-                "Mali 均衡（30 帧）（这块 GPU 推荐）：30 帧、动态分辨率（帧率持续偏低时负载降至 0.75 倍/0.50 倍），GPU 纹理解包，128 MB 顶点缓存、每帧纹理上传上限，并重新开启管线预热。Mali-G57 上不提供 60 帧：日志显示平均 25 帧，1% 最低帧为 9-15。\n\n"
-                        + "均衡 540p：360p 与 720p 之间的中间档，关闭快速纹理，画面更清晰，暗部颗粒更少。极低模式画面发暗、有颗粒，主要是 360p 放大到宽屏、快速纹理且无阴影和滤波造成的，是帧率的代价，不是游戏本身的问题。\n\n"
-                        + "极低（360p）：纯粹的低配预设——360p、无阴影、快速纹理、30 帧，如今也开启动态分辨率、GPU 解包、128 MB 顶点缓存、每帧纹理上传上限和管线预热。这些默认开启；下面的动态帧率按钮可以关闭调节器。Mali 均衡与之相同，另有关闭单线程管线以便预热运行。与设置菜单里的极低开关相同。\n\n"
-                        + "原始：关闭阴影，快速纹理，不回读 GPU，30 帧；优化套件（动态分辨率、GPU 解包、128 MB 顶点缓存、上传上限、预热）默认开启。日志显示，ASTC 纹理会让游戏卡住好几秒，CPU 频率提升会让手机过热。\n\n"
-                        + "阴影：会把场景绘制两次，因此 GPU 和 CPU 都会受影响（这块 GPU 上为 15-22 帧）。\n\n"
-                        + "动态分辨率：帧率持续 5 秒低于 25 时负载降至 0.75 倍（限制 30 帧），低于 20 时降至 0.50 倍（关闭阴影）；只有高于 28 持续 10 秒才回升。过热时同样会降低。RE6 没有实时分辨率控制（渲染尺寸在启动时固定，与 MH Rise 不同），所以这里降低的是渲染负载，分辨率由配置决定，下次启动生效。\n\n"
-                        + "提亮（极低）：画面亮度 +20，适合发暗的 360p 画面。不能消除颗粒，只能提亮暗部。\n\n"
-                        + "跳过的管线：构建时让驱动崩溃的管线之后会被跳过，其模型不再绘制（缺手臂、缺脸）。清除列表后游戏会重新尝试。\n\n"
-                        + "着色器缓存：它能避免新着色器造成卡顿。仅在缓存损坏时清除。管线缓存：驱动缓存（约 67 MB）在后台保存，Mali 上最多每 10 分钟一次；清除后下次启动会重新生成。",
-                "Equilibrado Mali (30 FPS) (recomendado nesta GPU): 30 FPS, resolução dinâmica (a carga cai para 0,75x/0,5x quando o FPS fica baixo), unswizzle de texturas na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro, e pré-aquecimento de pipelines de volta. 60 FPS não é oferecido num Mali-G57: o log mostra média de 25 FPS e 1% low de 9-15 com 60 FPS ligado.\n\n"
-                        + "Equilibrado 540p: o meio-termo entre Torradeira 360p e 720p, com texturas rápidas desligadas, então a imagem fica mais nítida e as áreas escuras granuladas diminuem. O visual escuro e granulado da Torradeira é, em grande parte, o 360p ampliado para a tela larga, com texturas rápidas e sem sombras nem filtragem — é o custo do FPS, não um bug do jogo.\n\n"
-                        + "Torradeira (360p): o preset simples de baixo desempenho — 360p, sem sombras, texturas rápidas, 30 FPS — agora também com resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload de texturas por quadro e pré-aquecimento de pipelines ligado. Eles ficam ligados por padrão; o botão de FPS dinâmico abaixo desliga o governador. Equilibrado Mali é o mesmo, mais o single-thread de pipelines desligado para o pré-aquecimento rodar. É o mesmo que o interruptor Torradeira do menu de configurações.\n\n"
-                        + "Original: sem sombras, texturas rápidas, sem leitura de volta da GPU, 30 FPS; o conjunto de otimização (resolução dinâmica, unswizzle na GPU, cache de vértices de 128 MB, limite de upload, pré-aquecimento) ligado por padrão. Nos logs, texturas em ASTC travaram o jogo por segundos e o boost de clock da CPU esquentou o celular.\n\n"
-                        + "Sombras: desenham a cena duas vezes, então pesam na GPU e na CPU (15-22 FPS nesta GPU).\n\n"
-                        + "Resolução dinâmica: quando o FPS fica abaixo de 25 por 5 segundos a carga cai para 0,75x (trava em 30 FPS), e para 0,5x (sombras desligadas) abaixo de 20; só volta a subir acima de 28 por 10 segundos. O calor faz cair do mesmo jeito. O RE6 não tem controle de resolução ao vivo (o tamanho da renderização é fixado na inicialização, diferente do MH Rise), então isto reduz a carga de renderização — a resolução em si é escolhida pelo perfil, para a próxima inicialização.\n\n"
-                        + "Clarear (Torradeira): brilho da imagem +20, para a imagem escura do 360p. Não tira o granulado, só levanta os pretos.\n\n"
-                        + "Pipelines ignorados: um pipeline cuja compilação travou o driver passa a ser pulado, então os objetos dele não são desenhados (sem braço, sem rosto). Limpar a lista faz o jogo tentar de novo.\n\n"
-                        + "Cache de shaders: é ele que evita travadas com shaders novos. Limpe só se estiver corrompido. Cache de pipelines: a cache do driver (~67 MB) é salva em segundo plano, no máximo a cada 10 min no Mali; limpar só faz a próxima inicialização reconstruir."), 13, DIM, false);
-        notes.setLineSpacing(dp(2), 1);
-        left.addView(notes);
-        body.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        left.addView(text(tr("SELECT GAME FILES", "选择游戏文件", "SELECIONAR ARQUIVOS DO JOGO"), 13, GOLD, true));
+        fileRow(left, tr("GAME FOLDER", "游戏文件夹", "PASTA DO JOGO"),
+                game != null ? game.getPath() : tr("None selected", "尚未选择", "Nenhuma selecionada"),
+                v -> pickFolder(false));
+        fileRow(left, tr("DATA FOLDER", "数据文件夹", "PASTA DE DADOS"),
+                data != null ? data.getPath() : tr("None selected", "尚未选择", "Nenhuma selecionada"),
+                v -> pickFolder(true));
+        versionChip = text("…", 13, GOLD, true);
+        versionChip.setBackground(plate(ROW, 1, 6));
+        versionChip.setPadding(dp(12), dp(8), dp(12), dp(8));
+        versionChip.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(10);
+        versionChip.setLayoutParams(clp);
+        left.addView(versionChip);
+        TextView det = text(tr("DETECTED FILES:", "检测到的文件：", "ARQUIVOS DETECTADOS:"), 13, GOLD, true);
+        det.setPadding(0, dp(12), 0, dp(4));
+        left.addView(det);
+        detectedBox = new LinearLayout(this);
+        detectedBox.setOrientation(LinearLayout.VERTICAL);
+        left.addView(detectedBox);
+        detectedBox.addView(text(tr("Checking game files…", "正在检查游戏文件…", "Verificando arquivos do jogo…"), 13, DIM, false));
+        statusStrip = text("…", 13, GOLD, true);
+        statusStrip.setBackground(plate(ROW, 1, 6));
+        statusStrip.setPadding(dp(12), dp(8), dp(12), dp(8));
+        statusStrip.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(10);
+        statusStrip.setLayoutParams(slp);
+        left.addView(statusStrip);
+        TextView foot = text(tr("UNOFFICIAL PORT • WORKS WITH MALI / ADRENO", "非官方移植 • 兼容 Mali / Adreno", "PORT NÃO OFICIAL • COMPATÍVEL COM MALI / ADRENO • VER DESCRIÇÃO"), 11, DIM, false);
+        foot.setPadding(0, dp(10), 0, 0);
+        left.addView(foot);
+        cols.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
-        // right: the actions, in sections
+        // right: the profiles
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
         right.setPadding(dp(14), 0, 0, 0);
-        body.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-
+        cols.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         if (data != null) {
-            // The profile now, so the active card can be filled with the theme gradient (the mockup's
+            // The profile now, so the active card can be filled with the theme gradient (the frame's
             // active card). The opt_profile marker is written by the profile buttons below; an old ini
-            // without it shows no card filled, and the STATUS panel still names the profile.
+            // without it shows no card filled.
             String currentProfile = new Ini(data).get("opt_profile");
-            heading(right, tr("PROFILE", "配置", "PERFIL"));
-            side(right, tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）", "Equilibrado Mali (30 FPS)"),
-                    "mali".equals(currentProfile), v -> {
-                        rebuildAfterWork = true;
-                        work(() -> doneMessage, this::mali);
-                    });
-            side(right, tr("Torradeira (360p)", "极低（360p）", "Torradeira (360p)"),
-                    "torradeira".equals(currentProfile), v -> {
-                        rebuildAfterWork = true;
-                        work(() -> doneMessage, this::torradeira);
-                    });
-            side(right, tr("Equilibrado 540p", "均衡 540p", "Equilibrado 540p"),
-                    "540p".equals(currentProfile), v -> {
-                        rebuildAfterWork = true;
-                        work(() -> doneMessage, this::balanced540);
-                    });
-            side(right, tr("Original", "原始", "Original"),
+            heading(right, tr("PERFORMANCE PROFILE", "性能配置", "PERFIL DE PERFORMANCE"));
+            profileCard(right, R.drawable.ic_rail_image, tr("Original", "原始", "Original"),
+                    tr("1080P • 60 FPS • HIGH", "1080P • 60 帧 • 高", "1080P • 60 FPS • ALTO"),
+                    tr("Maximum quality. Higher battery and memory use.", "画质最高。耗电和内存占用更高。", "Qualidade máxima. Maior uso de bateria e memória."),
                     "original".equals(currentProfile), v -> {
                         rebuildAfterWork = true;
                         work(() -> doneMessage, this::original);
                     });
-            heading(right, tr("GRAPHICS", "画面", "GRÁFICOS"));
-            side(right, tr("Shadows: on / off", "阴影：开 / 关", "Sombras: ligar / desligar"), v ->
+            profileCard(right, R.drawable.ic_rail_gamepad, tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）", "Equilibrado Mali (30 FPS)"),
+                    tr("540P • 30 FPS • BALANCED", "540P • 30 帧 • 均衡", "540P • 30 FPS • EQUILIBRADO"),
+                    tr("Tuned for Mali GPUs • Stable 30 FPS", "针对 Mali GPU 优化 • 30 帧稳定", "Otimizado para GPU Mali • 30 FPS estável"),
+                    "mali".equals(currentProfile), v -> {
+                        rebuildAfterWork = true;
+                        work(() -> doneMessage, this::mali);
+                    });
+            profileCard(right, R.drawable.ic_rail_monitor, tr("Equilibrado 540p", "均衡 540p", "Equilibrado 540p"),
+                    tr("540P • 30 FPS • MEDIUM", "540P • 30 帧 • 中", "540P • 30 FPS • MÉDIO"),
+                    tr("Middle ground 360p–720p, no fast textures", "360p–720p 折中，不用快速纹理", "Meio-termo 360p–720p, sem texturas rápidas"),
+                    "540p".equals(currentProfile), v -> {
+                        rebuildAfterWork = true;
+                        work(() -> doneMessage, this::balanced540);
+                    });
+            profileCard(right, R.drawable.ic_rail_gear, tr("Torradeira (360p)", "极低（360p）", "Torradeira (360p)"),
+                    tr("360P • 30 FPS • LOW", "360P • 30 帧 • 低", "360P • 30 FPS • BAIXO"),
+                    tr("Low power. For limited devices.", "低功耗，适合性能有限的设备。", "Baixo consumo. Para dispositivos limitados."),
+                    "torradeira".equals(currentProfile), v -> {
+                        rebuildAfterWork = true;
+                        work(() -> doneMessage, this::torradeira);
+                    });
+            Button start = new Button(this);
+            start.setAllCaps(false);
+            start.setText(manual ? tr("Back", "返回", "Voltar") : "▶  " + tr("Start game", "启动游戏", "Iniciar jogo"));
+            start.setTextColor(CREAM);
+            start.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            start.setTypeface(Typeface.DEFAULT_BOLD);
+            start.setBackground(SettingsMenu.chamfer(ROW, dp(2), dp(SettingsMenu.chamferCutDp(6))));
+            start.setPadding(dp(32), 0, dp(32), 0);
+            start.setOnClickListener(v -> {
+                if (busy) return;
+                if (manual) finish();
+                else launch();
+            });
+            LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+            startLp.topMargin = dp(12);
+            right.addView(start, startLp);
+            start.requestFocus();
+            TextView warn = text(tr("WARNING: CLOSE OTHER APPS FOR BETTER PERFORMANCE", "提示：关闭其他应用可获得更好性能", "AVISO: FECHAR OUTROS APPS PARA MELHOR PERFORMANCE"), 11, DIM, false);
+            warn.setGravity(Gravity.CENTER);
+            warn.setPadding(0, dp(8), 0, 0);
+            right.addView(warn);
+        }
+
+        // Below the fold: the graphics toggles, the maintenance actions and this screen's switch
+        if (data != null) {
+            heading(body, tr("GRAPHICS", "画面", "GRÁFICOS"));
+            side(body, tr("Shadows: on / off", "阴影：开 / 关", "Sombras: ligar / desligar"), v ->
                     work(() -> doneMessage, () -> flip("no_shadows", true, "Shadows", "阴影", "Sombras")));
             if (maliGpu) {
-                side(right, tr("FPS: 30 locked (Mali)", "帧率：30 已锁定（Mali）", "FPS: 30 travado (Mali)"), v ->
+                side(body, tr("FPS: 30 locked (Mali)", "帧率：30 已锁定（Mali）", "FPS: 30 travado (Mali)"), v ->
                         say(tr("60 fps is not offered on this GPU: the log shows 25 fps average, GPU about 35 ms a frame, and 1% low of 9-15. The dynamic FPS governor does the 60 -> 30 step live instead.",
                                 "这块 GPU 上不提供 60 帧：日志显示平均 25 帧，GPU 每帧约 35 毫秒，1% 最低帧为 9-15。动态帧率调节会在运行时完成 60 到 30 的切换。",
                                 "60 FPS não é oferecido nesta GPU: o log mostra média de 25 FPS, GPU com cerca de 35 ms por quadro, e 1% low de 9-15. O governador dinâmico de FPS faz a troca de 60 para 30 ao vivo."), GOLD));
             } else {
-                side(right, tr("FPS mode: 30 / 60", "帧率模式：30 / 60", "Modo de FPS: 30 / 60"), v ->
+                side(body, tr("FPS mode: 30 / 60", "帧率模式：30 / 60", "Modo de FPS: 30 / 60"), v ->
                         work(() -> doneMessage, () -> flip("60fps", false, "60 fps mode", "60 帧模式", "Modo 60 FPS")));
             }
-            side(right, tr("Dynamic FPS: on / off", "动态帧率：开 / 关", "FPS dinâmico: ligar / desligar"), v ->
+            side(body, tr("Dynamic FPS: on / off", "动态帧率：开 / 关", "FPS dinâmico: ligar / desligar"), v ->
                     work(() -> doneMessage, () -> flip("dynres_re6", false, "Dynamic FPS", "动态帧率", "FPS dinâmico")));
-            side(right, tr("Brighten (Toaster): on / off", "提亮（极低）：开 / 关", "Clarear (Torradeira): ligar / desligar"), v ->
+            side(body, tr("Brighten (Toaster): on / off", "提亮（极低）：开 / 关", "Clarear (Torradeira): ligar / desligar"), v ->
                     work(() -> doneMessage, this::brighten));
-            heading(right, tr("MAINTENANCE", "维护", "MANUTENÇÃO"));
-            side(right, tr("Clear skipped pipelines", "清除跳过的管线列表", "Limpar pipelines ignorados"), v ->
+            heading(body, tr("MAINTENANCE", "维护", "MANUTENÇÃO"));
+            side(body, tr("Clear skipped pipelines", "清除跳过的管线列表", "Limpar pipelines ignorados"), v ->
                     work(tr("Skipped list cleared.", "已清除跳过列表。", "Lista de ignorados limpa."), () -> new File(data, "pipeline_skip.txt").delete()));
-            side(right, tr("Clear shader cache", "清除着色器缓存", "Limpar cache de shaders"), v ->
+            side(body, tr("Clear shader cache", "清除着色器缓存", "Limpar cache de shaders"), v ->
                     work(tr("Shader cache cleared.", "已清除着色器缓存。", "Cache de shaders limpo."), () -> wipe(new File(data, "shaders"), false)));
-            side(right, tr("Clear pipeline cache", "清除管线缓存", "Limpar cache de pipelines"), v ->
+            side(body, tr("Clear pipeline cache", "清除管线缓存", "Limpar cache de pipelines"), v ->
                     work(tr("Pipeline cache cleared.", "已清除管线缓存。", "Cache de pipelines limpo."), this::clearPipelines));
         }
-        heading(right, tr("THIS SCREEN", "此界面", "ESTA TELA"));
-        hideButton = side(right, "", v -> {
+        heading(body, tr("THIS SCREEN", "此界面", "ESTA TELA"));
+        hideButton = side(body, "", v -> {
             prefs().edit().putBoolean(HIDE, !prefs().getBoolean(HIDE, false)).apply();
             hideLabel();
         });
@@ -286,25 +350,6 @@ public final class OptimizeActivity extends Activity {
         status.setPadding(pad * 2, dp(6), pad * 2, dp(6));
         status.setVisibility(View.GONE);
         whole.addView(status);
-
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setGravity(Gravity.CENTER);
-        buttons.setPadding(pad, 0, pad, dp(10));
-        Button main = new Button(this);
-        main.setAllCaps(false);
-        main.setText(manual ? tr("Back", "返回", "Voltar") : "▶  " + tr("Start game", "启动游戏", "Iniciar jogo"));
-        main.setTextColor(CREAM);
-        main.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        main.setTypeface(Typeface.DEFAULT_BOLD);
-        main.setBackground(states(BRONZE, LIT, 2, 6));
-        main.setPadding(dp(32), 0, dp(32), 0);
-        main.setOnClickListener(v -> {
-            if (busy) return;
-            if (manual) finish();
-            else launch();
-        });
-        buttons.addView(main, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(52)));
-        whole.addView(buttons);
 
         whole.setOnApplyWindowInsetsListener((v, insets) -> {  // (the buttons stay above the system's bar)
             v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
@@ -322,7 +367,132 @@ public final class OptimizeActivity extends Activity {
         whole.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         frame.addView(whole);
         setContentView(frame);
-        main.requestFocus();
+    }
+
+    // The battery % and the clock for the top bar (real values, like the frame's 78% 20:47)
+    private String batteryAndTime() {
+        int pct = -1;
+        try {
+            android.os.BatteryManager bm = (android.os.BatteryManager) getSystemService(BATTERY_SERVICE);
+            if (bm != null) pct = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        } catch (RuntimeException ignored) {
+            // (no battery reading: the clock alone)
+        }
+        String time = new java.text.SimpleDateFormat("HH:mm", Locale.ROOT).format(new java.util.Date());
+        return (pct >= 0 ? pct + "%   " : "") + time;
+    }
+
+    // The port's version (AndroidManifest's versionName, 0.2.3): the Figma frame shows V0.9,
+    // which is not a real version — the real one is shown instead.
+    private String appVersion() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v != null ? v : "0.2.3";
+        } catch (Exception e) {
+            return "0.2.3";
+        }
+    }
+
+    // A folder row, like the frame's: caption on top, folder icon + path + chevron. Tapping it
+    // opens the picker for that folder (SetupActivity, straight into its browser).
+    private void fileRow(LinearLayout parent, String caption, String path, View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        row.setBackground(plate(ROW, 1, 6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        row.setLayoutParams(lp);
+        ImageView folder = new ImageView(this);
+        folder.setImageResource(R.drawable.ic_rail_folder);
+        folder.setColorFilter(GOOD, PorterDuff.Mode.SRC_IN);
+        folder.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        row.addView(folder, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setPadding(dp(10), 0, 0, 0);
+        labels.addView(text(caption, 11, GOLD, true));
+        TextView p = text(path, 13, CREAM, false);
+        p.setTypeface(Typeface.MONOSPACE);
+        p.setSingleLine(true);
+        p.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        labels.addView(p);
+        row.addView(labels, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(text("›", 22, GOLD, true));
+        row.setOnClickListener(click);
+        parent.addView(row);
+    }
+
+    // Open the folder picker for the game or the data folder. The elegir_carpeta file makes
+    // SetupActivity show its screens instead of starting the game straight away; the "pick"
+    // extra takes it straight into the browser for that folder.
+    private void pickFolder(boolean forData) {
+        if (data != null) {
+            try {
+                new File(data, "elegir_carpeta").createNewFile();
+            } catch (IOException ignored) {
+                // (SetupActivity still opens on the pick extra)
+            }
+        }
+        startActivity(new Intent(this, SetupActivity.class).putExtra("pick", forData ? "data" : "game"));
+        overridePendingTransition(0, 0);
+    }
+
+    // A profile card, like the frame's: icon + name + specs line + one-line description, and an
+    // ATIVO badge on the right when selected. The selected card is the theme gradient.
+    private void profileCard(LinearLayout parent, int icon, String name, String specs, String desc,
+            boolean active, View.OnClickListener click) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setBackground(active ? SettingsMenu.chamferActive(dp(1), dp(8)) : states(BRONZE, LIT, 1, 6));
+        card.setOnClickListener(click);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(icon);
+        iv.setColorFilter(active ? WINE : GOLD, PorterDuff.Mode.SRC_IN);
+        iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        card.addView(iv, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setPadding(dp(10), 0, 0, 0);
+        labels.addView(text(name, 15, active ? WINE : CREAM, true));
+        labels.addView(text(specs, 12, active ? WINE : GOLD, true));
+        TextView d = text(desc, 12, active ? WINE : DIM, false);
+        d.setPadding(0, dp(2), 0, 0);
+        labels.addView(d);
+        card.addView(labels, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        if (active) {
+            TextView badge = text(tr("ACTIVE", "当前", "ATIVO"), 11, CREAM, true);
+            badge.setBackground(SettingsMenu.chamfer(WINE, dp(1), dp(6)));
+            badge.setPadding(dp(10), dp(4), dp(10), dp(4));
+            card.addView(badge);
+        }
+        parent.addView(card, lp);
+    }
+
+    // One detected file: a tick (or a warning) + the name + its size and state on the right
+    private void detectedRow(String label, String right, boolean ok) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        row.setBackground(plate(ROW, 1, 6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(4);
+        row.setLayoutParams(lp);
+        row.addView(text(ok ? "\u2713" : "\u26A0\uFE0E", 16, ok ? GOOD : 0xFFFF5C7A, true));
+        TextView name = text(label, 14, CREAM, false);
+        name.setPadding(dp(10), 0, 0, 0);
+        row.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(text(right, 13, DIM, false));
+        detectedBox.addView(row);
     }
 
     private void hideLabel() {
@@ -333,68 +503,57 @@ public final class OptimizeActivity extends Activity {
 
     // ---- the work -------------------------------------------------------------------------------------------------------
 
+    // The live values for the merged screen: the version chip (detected game version + the
+    // whole game folder's size), the detected files with their size and state, and the compact
+    // status strip (the bundle switches + the brightness). Scans the game folder once, in this
+    // thread, when there is no saved scan.
     private void refresh() {
         if (data == null) return;
         new Thread(() -> {
-            long shaders = size(new File(data, "shaders"));
-            int skipped = countLines(new File(data, "pipeline_skip.txt"));
             Ini ini = new Ini(data);
-            // The profile, from the opt_profile marker when there is one (applyOptProfile / the
-            // profile buttons write it). Old inis without the marker fall back to the switch
-            // inference below — the profiles share one bundle now and differ only in resolution,
-            // frame-rate cap and Torradeira's visual cuts, so: Torradeira is low-end 2 + 360p;
-            // Mali is low-end 1 + 540p + 30 fps + the bundle and no visual cuts; balanced 540p
-            // is 540p + 30 fps with no shadows and fast textures off; anything else is Original.
-            String profile = ini.get("opt_profile");
-            boolean mali = "mali".equals(profile);
-            boolean torradeira = "torradeira".equals(profile);
-            boolean balanced = "540p".equals(profile);
-            boolean original = "original".equals(profile);
-            if (profile == null) {
-                mali = "1".equals(ini.get("low_end")) && ini.on("resolution_540") && !ini.on("resolution_360")
-                        && ini.on("fps_30") && !ini.on("fast_textures") && !ini.on("no_shadows")
-                        && ini.on("dynres_re6") && ini.on("gpu_unswizzle") && ini.on("vertex_cache_128")
-                        && !ini.on("single_thread_pipelines");
-                torradeira = "2".equals(ini.get("low_end")) && ini.on("resolution_360") && !mali;
-                balanced = ini.on("resolution_540") && !ini.on("resolution_360") && ini.on("no_shadows")
-                        && !ini.on("60fps") && ini.on("fps_30") && !ini.on("fast_textures") && ini.on("dynres_re6");
-                original = ini.get("low_end") == null && ini.on("dynres_re6") && ini.on("gpu_unswizzle")
-                        && ini.on("vertex_cache_128") && ini.on("upload_budget") && ini.on("warmup_on_load")
-                        && !ini.on("single_thread_pipelines");
+            if (found == null && !scanned) {
+                scanned = true;
+                if (game != null && game.isDirectory()) found = DumpScanner.scan(game);
             }
-            SpannableStringBuilder b = new SpannableStringBuilder();
-            append(b, tr("Profile: ", "配置：", "Perfil: ") + (mali ? tr("Equilibrado Mali (30 FPS)", "Mali 均衡（30 帧）", "Equilibrado Mali (30 FPS)")
-                    : torradeira ? tr("Torradeira (360p)", "极低（360p）", "Torradeira (360p)")
-                    : balanced ? tr("Equilibrado 540p", "均衡 540p", "Equilibrado 540p")
-                    : original ? tr("Original", "原始", "Original")
-                    : tr("custom", "自定义", "personalizado")) + "\n\n", GOLD);
-            check(b, tr("Shadows", "阴影", "Sombras"), !ini.on("no_shadows"));
-            check(b, tr("60 fps mode", "60 帧模式", "Modo 60 FPS"), ini.on("60fps"));
-            check(b, tr("30 fps mode", "30 帧模式", "Modo 30 FPS"), ini.on("fps_30"));
-            check(b, tr("Fast textures", "快速纹理", "Texturas rápidas"), ini.on("fast_textures"));
-            check(b, tr("No GPU read-back", "不回读 GPU", "Sem leitura GPU"), ini.on("no_readback_copies"));
-            check(b, tr("Textures as ASTC", "ASTC 纹理", "Texturas ASTC"), ini.on("bc_astc"));
-            check(b, tr("Dynamic FPS", "动态帧率", "FPS dinâmico"), ini.on("dynres_re6"));
-            check(b, tr("GPU texture unswizzle", "GPU 纹理解包", "Unswizzle na GPU"), ini.on("gpu_unswizzle"));
-            check(b, tr("128 MB vertex cache", "128 MB 顶点缓存", "Cache de vértices 128 MB"), ini.on("vertex_cache_128"));
-            check(b, tr("Resolution 540p", "540p 分辨率", "Resolução 540p"), ini.on("resolution_540"));
-            String brightness = ini.get("color_brightness");
-            append(b, tr("Brightness: ", "亮度：", "Brilho: ") + (brightness == null ? "0" : brightness) + "\n", CREAM);
-            append(b, "\n" + tr("Skipped pipelines: ", "跳过的管线：", "Pipelines ignorados: ") + skipped + "\n", CREAM);
-            append(b, tr("Shader cache: ", "着色器缓存：", "Cache de shaders: ") + human(shaders), CREAM);
-            runOnUiThread(() -> report.setText(b));
+            DumpScanner.Result r = found;
+            String version = r != null && r.exefsVersion >= 0 ? Game.VERSIONS[r.exefsVersion] : null;
+            long total = game != null && game.isDirectory() ? size(game) : 0;
+            String chip = version != null
+                    ? "v" + version + " • PORT ANDROID • " + human(total)
+                    : tr("Game files not found", "未找到游戏文件", "Arquivos do jogo não encontrados");
+            java.util.List<String[]> rows = new java.util.ArrayList<>();
+            if (r == null) {
+                rows.add(new String[] {"ExeFS (main)", tr("not found", "未找到", "não encontrado"), "0"});
+                rows.add(new String[] {"RomFS", tr("not found", "未找到", "não encontrado"), "0"});
+            } else {
+                rows.add(new String[] {"ExeFS (main)", human(size(new File(r.exefs))) + " • OK", "1"});
+                if (r.romfs != null) rows.add(new String[] {"RomFS", human(size(new File(r.romfs))) + " • OK", "1"});
+                else rows.add(new String[] {"RomFS",
+                        r.romfsProblem != null ? r.romfsProblem.text(chinese)
+                                : tr("not found", "未找到", "não encontrado"), "0"});
+                for (java.util.Map.Entry<Integer, String> dlc : r.dlc.entrySet())
+                    rows.add(new String[] {"DLC " + dlc.getKey(),
+                            human(size(new File(dlc.getValue()))) + " • OK", "1"});
+                if (r.unknownDlc > 0)
+                    rows.add(new String[] {tr("DLC without title ID", "无标题 ID 的 DLC", "DLC sem ID de título"),
+                            r.unknownDlc + " • " + tr("skipped", "已跳过", "ignorado"), "0"});
+            }
+            // The status strip, like the frame's (abbreviations, untranslated on purpose):
+            // RES DINÂMICA ✓ • UNSWIZZLE ✓ • CACHE 128 MB ✓ • BRILHO 15
+            String bright = ini.get("color_brightness");
+            String strip = "RES DINÂMICA " + (ini.on("dynres_re6") ? "✓" : "✗")
+                    + " • UNSWIZZLE " + (ini.on("gpu_unswizzle") ? "✓" : "✗")
+                    + " • CACHE 128 MB " + (ini.on("vertex_cache_128") ? "✓" : "✗")
+                    + " • BRILHO " + (bright == null ? "0" : bright);
+            runOnUiThread(() -> {
+                if (versionChip != null) versionChip.setText(chip);
+                if (detectedBox != null) {
+                    detectedBox.removeAllViews();
+                    for (String[] row : rows) detectedRow(row[0], row[1], "1".equals(row[2]));
+                }
+                if (statusStrip != null) statusStrip.setText(strip);
+            });
         }, "OptimizeScan").start();
-    }
-
-    private void append(SpannableStringBuilder b, String s, int color) {
-        int at = b.length();
-        b.append(s);
-        b.setSpan(new ForegroundColorSpan(color), at, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-    }
-
-    // A switch's state: green and ticked when on, dim and crossed when off
-    private void check(SpannableStringBuilder b, String label, boolean on) {
-        append(b, (on ? "✓ " : "✗ ") + label + "\n", on ? GOOD : DIM);
     }
 
     private void work(String done, Runnable job) {

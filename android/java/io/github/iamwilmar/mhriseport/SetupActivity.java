@@ -63,6 +63,7 @@ public final class SetupActivity extends Activity {
     private boolean forData;    // what the browser is choosing
     private boolean inBrowser;
     private boolean shown, waitingAccess;
+    private String pickOnStart;  // "game" / "data": opened from the merged pre-game screen to change a folder
     private boolean chinese;
     private DumpScanner.Result found;  // the game files of the game folder, once scanned
 
@@ -73,6 +74,7 @@ public final class SetupActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         chinese = SettingsMenu.usesChinese(this);
+        pickOnStart = getIntent().getStringExtra("pick");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
@@ -82,6 +84,15 @@ public final class SetupActivity extends Activity {
         if (!Environment.isExternalStorageManager()) {
             showPermission();
             shown = false;
+            return;
+        }
+        if (pickOnStart != null) {
+            // Opened from the merged pre-game screen (OptimizeActivity) to change a folder:
+            // straight into the browser for that folder, past the auto-start below.
+            String pick = pickOnStart;
+            pickOnStart = null;
+            showBrowser(null, "data".equals(pick));
+            waitingAccess = false;
             return;
         }
         if (shown) return;  // coming back from the background doesn't change the screen
@@ -285,7 +296,7 @@ public final class SetupActivity extends Activity {
                     return;
                 }
                 if (failure != null) showResult(() -> tr("Could not save the folder selection. ", "无法保存所选文件夹。") + failure, ALERT);
-                else showResult();
+                else showResultOrStart(null, GOLD);
             });
         }, "FindGame").start();
     }
@@ -340,7 +351,7 @@ public final class SetupActivity extends Activity {
             Supplier<String> done = note;
             runOnUiThread(() -> {
                 if (failure != null) showResult(() -> tr("Could not use ", "无法使用文件夹 ") + dir + " — " + failure, ALERT);
-                else showResult(done, GOLD);
+                else showResultOrStart(done, GOLD);
             });
         }, "DataFolder").start();
     }
@@ -395,6 +406,22 @@ public final class SetupActivity extends Activity {
 
     private void showResult() {
         showResult(null, GOLD);
+    }
+
+    // The merged pre-game screen (OptimizeActivity) is the result page now: when the folders
+    // are ready, go straight to it instead of showing the old summary page. A success note
+    // (saves copied from an old data folder) is shown as a toast on the way, so it is not lost.
+    // When something is still missing, the old page stays — it is the diagnostic for that.
+    private void showResultOrStart(Supplier<String> message, int color) {
+        DumpScanner.Result r = found != null ? found : new DumpScanner.Result();
+        File data = saved(DATA_FILE);
+        if (r.ready() && data != null && data.isDirectory()) {
+            if (message != null)
+                android.widget.Toast.makeText(this, message.get(), android.widget.Toast.LENGTH_LONG).show();
+            startGame();
+            return;
+        }
+        showResult(message, color);
     }
 
     private void showResult(Supplier<String> message, int color) {
