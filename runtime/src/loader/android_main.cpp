@@ -29,19 +29,11 @@
 
 #include "adrenotools/driver.h"
 #include "loader/crash.h"
+#include "loader/imports.h"
 #include "loader/run.h"
 #include "nnsdk/host.h"
 #include "nnsdk/rutas.h"
 #include "nnsdk/ini.h"
-
-// (2026-12-06, fix do build #76) save_pipeline_cache_now() vive em nnsdk (driver_pipeline_cache.cpp)
-// e é declarada em nnsdk/nvn/commands.h — mas esse header puxa state.h → vk.h → volk.h, e este
-// arquivo compila na lib `nier`, que não tem o include do volk (só a `nnsdk` tem). Incluir commands.h
-// aqui quebrou o build #76 com 'volk.h file not found'. A função não usa nenhum tipo Vulkan na
-// assinatura, então uma declaração antecipada basta — sem acoplar o loader aos headers do NVN.
-namespace nvn {
-void save_pipeline_cache_now();
-}  // namespace nvn
 
 namespace {
 
@@ -850,10 +842,12 @@ void on_cmd(android_app* app, int32_t cmd) {
     // destructors under the game's threads, which then abort on destroyed mutexes and the log shows a crash.
     fprintf(stdout, "[android] activity closed by Android: the game ends here\n");
     fflush(stdout);
-    // (2026-12-05) Last chance to save the driver pipeline cache: the periodic save is every 10 min on
+    // (2026-12-06) Last chance to save the driver pipeline cache: the periodic save is every 10 min on
     // Mali, and whatever was created since the last one would be compiled again next session. The device
     // is still alive here; the save is synchronous and bounded (~1 s for ~70 MB).
-    nvn::save_pipeline_cache_now();
+    // Via nnsdk_symbol(): a `nier` não linka libnnsdk.so — o símbolo é resolvido por nome em tempo de
+    // execução (como nnsdk_attach em run.cpp). Se não existir, pula sem quebrar nada.
+    if (auto save = reinterpret_cast<void (*)()>(nnsdk_symbol("nnsdk_save_pipeline_cache_now"))) save();
     if (g_crash_log_drain) g_crash_log_drain();
     _exit(0);
 }

@@ -13833,6 +13833,11 @@ void release_command_list(CommandList* list) { g_submit_queue.release(list); }
 
 void save_pipeline_cache_now() { g_executor.save_cache_now(); }
 
+// (2026-12-06) Nome C para o loader: a lib `nier` nunca linka libnnsdk.so — o loader resolve os
+// símbolos do nnsdk por nome via nnsdk_symbol() (loader/imports.cpp), como nnsdk_attach. Sem
+// linkage C o dlsym não acha a função (nome mangled em C++) e o link da `nier` quebra.
+extern "C" void nnsdk_save_pipeline_cache_now() { save_pipeline_cache_now(); }
+
 void next_frame() {
     g_drop_stats.run_ns.fetch_add(g_executor.frame_run_ns_, std::memory_order_relaxed);
     note_max(g_drop_stats.run_max_ns, g_executor.frame_run_ns_);
