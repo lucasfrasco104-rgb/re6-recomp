@@ -4,20 +4,23 @@ project(nier_runtime C CXX ASM)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options(-Wall -Wextra)
-# Release (tools/build_apk.sh RELEASE=1, la de los jugadores): cada función y dato en su sección para que el enlazador
-# tire lo que nadie usa, funciones idénticas plegadas (solo las que no se comparan por dirección) y sin tabla de
-# símbolos (la dinámica, la que enlaza el juego, se queda). Sin LTO: con lo que el juego enlaza por nombre, sin probar.
+if(NOT CMAKE_ANDROID_ARCH_ABI)
+  set(CMAKE_ANDROID_ARCH_ABI ${ANDROID_ABI})
+endif()
+# Release (tools/build_apk.sh RELEASE=1): optimización máxima y LTO en ARM64 Android, sin fast-math para conservar
+# la física, NaN/infinitos y la precisión de punto flotante. NEON/SIMD ya es obligatorio en ARMv8-A.
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
   add_compile_options(-ffunction-sections -fdata-sections)
   add_link_options(-Wl,--gc-sections -Wl,--icf=safe -s)
+  if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-O3;-flto;-march=armv8-a+simd;-fomit-frame-pointer;-DNDEBUG>)
+    add_link_options(-flto)
+  endif()
 endif()
 
 option(MHRISE_LUA_DEBUG "Build the read-only Lua/TDB startup debugger" OFF)
 option(MHRISE_LOADER_ONLY "Build the loader with a matching prebuilt renderer" OFF)
 set(EXTERNAL ${CMAKE_CURRENT_LIST_DIR}/external)
-if(NOT CMAKE_ANDROID_ARCH_ABI)
-  set(CMAKE_ANDROID_ARCH_ABI ${ANDROID_ABI})
-endif()
 add_subdirectory(${EXTERNAL}/libadrenotools adrenotools)
 
 if(NOT MHRISE_LOADER_ONLY)
@@ -133,7 +136,7 @@ file(GLOB ASTCENC_SOURCES ${EXTERNAL}/astcenc/*.cpp)
 add_library(astcenc STATIC ${ASTCENC_SOURCES})
 target_compile_definitions(astcenc PRIVATE ASTCENC_NEON=1 ASTCENC_SVE=0 ASTCENC_SSE=0 ASTCENC_AVX=0 ASTCENC_POPCNT=0
                                            ASTCENC_F16C=0)
-target_compile_options(astcenc PRIVATE -w -O2)
+target_compile_options(astcenc PRIVATE -w $<$<NOT:$<CONFIG:Release>>:-O2>)
 target_include_directories(astcenc PUBLIC ${EXTERNAL}/astcenc)
 target_link_libraries(nnsdk PRIVATE astcenc)
 target_include_directories(nnsdk PRIVATE ${EXTERNAL}/volk)

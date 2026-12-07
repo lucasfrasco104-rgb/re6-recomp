@@ -49,7 +49,7 @@ public:
         }
     }
 
-    u64 ReadInstruction(u32 address) override {
+    inline __attribute__((always_inline)) u64 ReadInstruction(u32 address) override {
         u64 v = 0;
         if (address + sizeof v <= max_size_) std::memcpy(&v, code_ + address, sizeof v);
         return v;

@@ -12,7 +12,7 @@
 namespace Shader::Optimization {
 
 namespace {
-void AddingByteSwapsWorkaround(IR::Block& block, IR::Inst& inst) {
+inline void AddingByteSwapsWorkaround(IR::Block& block, IR::Inst& inst) {
     /*
      * Workaround for an NVIDIA bug seen in Super Mario RPG
      *

@@ -18,6 +18,15 @@
 
 namespace Common {
 
+// These helpers are used in tight decoding loops; keep their bit operations at the call site.
+#if defined(_MSC_VER)
+#define COMMON_SWAP_ALWAYS_INLINE __forceinline
+#elif defined(__clang__) || defined(__GNUC__)
+#define COMMON_SWAP_ALWAYS_INLINE inline __attribute__((always_inline))
+#else
+#define COMMON_SWAP_ALWAYS_INLINE inline
+#endif
+
 #if defined(__Bitrig__) || defined(__OpenBSD__)
 // We'll redefine swap16, swap32, swap64 as inline functions
 // but OpenBSD is like "wow I bring my own stuff"
@@ -29,37 +38,37 @@ namespace Common {
 #endif
 
 #if defined(_MSC_VER)
-[[nodiscard]] inline u16 swap16(u16 data) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE u16 swap16(u16 data) noexcept {
     return _byteswap_ushort(data);
 }
-[[nodiscard]] inline u32 swap32(u32 data) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE u32 swap32(u32 data) noexcept {
     return _byteswap_ulong(data);
 }
-[[nodiscard]] inline u64 swap64(u64 data) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE u64 swap64(u64 data) noexcept {
     return _byteswap_uint64(data);
 }
 #elif defined(__clang__) || defined(__GNUC__)
-[[nodiscard]] inline u16 swap16(u16 data) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE u16 swap16(u16 data) noexcept {
     return __builtin_bswap16(data);
 }
-[[nodiscard]] inline u32 swap32(u32 data) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE u32 swap32(u32 data) noexcept {
     return __builtin_bswap32(data);
 }
-[[nodiscard]] inline u64 swap64(u64 data) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE u64 swap64(u64 data) noexcept {
     return __builtin_bswap64(data);
 }
 #else
 // Generic implementation - compiler will optimise these into their respective
 // __builtin_byteswapXX() and such; if not, the compiler is stupid and we probably
 // have bigger problems to worry about :)
-[[nodiscard]] inline u16 swap16(u16 data) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE u16 swap16(u16 data) noexcept {
     return (data >> 8) | (data << 8);
 }
-[[nodiscard]] inline u32 swap32(u32 data) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE u32 swap32(u32 data) noexcept {
     return ((data & 0xFF000000U) >> 24) | ((data & 0x00FF0000U) >> 8) |
            ((data & 0x0000FF00U) << 8) | ((data & 0x000000FFU) << 24);
 }
-[[nodiscard]] inline u64 swap64(u64 data) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE u64 swap64(u64 data) noexcept {
     return ((data & 0xFF00000000000000ULL) >> 56) | ((data & 0x00FF000000000000ULL) >> 40) |
            ((data & 0x0000FF0000000000ULL) >> 24) | ((data & 0x000000FF00000000ULL) >> 8) |
            ((data & 0x00000000FF000000ULL) << 8) | ((data & 0x0000000000FF0000ULL) << 24) |
@@ -67,7 +76,7 @@ namespace Common {
 }
 #endif
 
-[[nodiscard]] inline float swapf(float f) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE float swapf(float f) noexcept {
     static_assert(sizeof(u32) == sizeof(float), "float must be the same size as uint32_t.");
     u32 value;
     std::memcpy(&value, &f, sizeof(u32));
@@ -76,7 +85,7 @@ namespace Common {
     return f;
 }
 
-[[nodiscard]] inline double swapd(double f) noexcept {
+[[nodiscard]] COMMON_SWAP_ALWAYS_INLINE double swapd(double f) noexcept {
     static_assert(sizeof(u64) == sizeof(double), "double must be the same size as uint64_t.");
     u64 value;
     std::memcpy(&value, &f, sizeof(u64));
@@ -86,6 +95,8 @@ namespace Common {
 }
 
 } // Namespace Common
+
+#undef COMMON_SWAP_ALWAYS_INLINE
 
 template <typename T, typename F>
 struct SwapStructT {

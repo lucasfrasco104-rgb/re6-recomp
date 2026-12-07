@@ -183,7 +183,7 @@ struct Block {
                     if (i >> b & 1) r[i] |= static_cast<uint8_t>(0x80 >> b);
             return r;
         }();
-        auto rev64 = [](uint64_t x) {
+        auto rev64 = [](uint64_t x) __attribute__((always_inline)) {
             uint64_t r = 0;
             for (int i = 0; i < 8; i++) r = r << 8 | rev8[x >> (8 * i) & 255];
             return r;
