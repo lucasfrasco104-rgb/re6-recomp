@@ -672,34 +672,16 @@ void release_inherited_affinity() {
 // Lo mismo para los hilos que no son de nn::os (del driver de Vulkan, de AAudio, el que guarda la caché de
 // pipelines) si los crea un hilo crítico: una vez por segundo, los que no son críticos y tienen justo la máscara
 // de los grandes (la heredada) vuelven a la completa. Con g_critical_m.
-// (2026-12-06, congelamiento del log 52) Con 2+6 (executor_only), solo NvnSubmit va a los dos nucleos
-// rapidos, pero los hilos de carga del juego quedan en todos los nucleos y le disputan los dos rapidos:
-// en el envio de 314 ms del frame 1949, NvnSubmit uso solo 46 ms de CPU en 314 ms de pared (63 cambios
-// involuntarios). Los de carga van a los nucleos lentos; la carga del area tarda mas en tiempo de pared,
-// pero no le quita el nucleo al envio. <datos>/no_pin_loaders lo apaga. (NvnRecord se queda: es por
-// eleccion propia; el hilo principal del juego es critico, asi que no entra aqui.)
-bool loader_name(const char* comm) {
-    // comm tiene 15 caracteres como mucho (+ '\n'): los nombres largos vienen cortados.
-    return strncmp(comm, "Resource Loader", 15) == 0 || strncmp(comm, "load shader cod", 15) == 0 ||
-           strncmp(comm, "glink", 5) == 0 || strncmp(comm, "storage access", 14) == 0;
-}
-
 void release_inherited_masks(const CpuMasks& m) {
     DIR* dir = opendir("/proc/self/task");
     if (!dir) return;
-    cpu_set_t little;
-    CPU_ZERO(&little);
-    for (int cpu = 0; cpu < 64; cpu++)
-        if (CPU_ISSET(cpu, &m.all) && !CPU_ISSET(cpu, &m.big)) CPU_SET(cpu, &little);
-    const bool pin_loaders = m.executor_only && CPU_COUNT(&little) > 0 && !affinity_off() &&
-                             !NVN_FLAG("no_pin_loaders");
     while (const dirent* e = readdir(dir)) {
         const pid_t tid = static_cast<pid_t>(atoi(e->d_name));
         if (tid <= 0 || std::any_of(g_critical.begin(), g_critical.end(), [&](const CriticalThread& t) { return t.tid == tid; }))
             continue;
         cpu_set_t now;
         CPU_ZERO(&now);
-        if (sched_getaffinity(tid, sizeof now, &now) != 0) continue;
+        if (sched_getaffinity(tid, sizeof now, &now) != 0 || !CPU_EQUAL(&now, &m.big)) continue;
         if (m.executor_only) {  // (NvnRecord is on the two by its own choice, not by inheritance: it stays)
             char path[64], comm[32] = {};
             snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
@@ -708,12 +690,7 @@ void release_inherited_masks(const CpuMasks& m) {
                 fclose(f);
             }
             if (strncmp(comm, "NvnRecord", 9) == 0) continue;
-            if (pin_loaders && loader_name(comm) && !CPU_EQUAL(&now, &little)) {
-                sched_setaffinity(tid, sizeof little, &little);
-                continue;
-            }
         }
-        if (!CPU_EQUAL(&now, &m.big)) continue;
         sched_setaffinity(tid, sizeof m.all, &m.all);
     }
     closedir(dir);

@@ -42,10 +42,9 @@ jobs:
       - name: Build APK
         env:
           LUA_LAB: '1'
-          RELEASE: '1'
         run: bash tools/build_apk.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: RE6-Recomp-v0.3.5
-          path: build/RE6-Recomp-v0.3.5.apk
+          name: RE6-Recomp-v0.3.6
+          path: build/RE6-Recomp-v0.3.6.apk
           if-no-files-found: error

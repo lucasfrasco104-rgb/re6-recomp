@@ -113,20 +113,12 @@ final class Ini {
     // the marker is already there — the Dynamic resolution switch in the Optimization page, for
     // example, keeps working. "Restore defaults" in the settings menu deletes mhr.ini, which also
     // deletes the marker, so the next start applies the defaults again — that is the point of
-    // "defaults". On a known Mali GPU it also applies the Equilibrado 540p profile itself (low_end
-    // 1, 540p, 30 fps, shadows off — the one profile every profile picker writes, never 360p any more) when no
-    // profile was ever chosen (no opt_profile key yet) and no low-end preset is on; on other GPUs
-    // it only turns the bundle on and leaves the resolution and frame rate the player had. The GPU
-    // is only known after the first game start (gpu.txt), so on a very first run the Equilibrado profile
-    // applies on the next start, once the GPU is known — the profile attempt therefore has its own
-    // marker (opt_defaults_profile), set only on a start that knows the GPU; the v1 marker covers
-    // just the bundle. (Before this split, v1 was set on the first run even without gpu.txt and
-    // the profile block was skipped forever after.)
-    // Before applying the Equilibrado profile it snapshots what the profile is about to replace
-    // (resolution, frame rate, fast textures, brightness) in low_end_prev_*, the same keys
-    // SettingsMenu.saveLowEndPrev writes — so turning the preset off later puts back what the
-    // player had (2026-12-06: before this the migration wrote low_end=1 with no snapshot, and
-    // turning it off restored nothing). Only when no snapshot exists yet.
+    // "defaults". 2026-12-07 (Eai: "só coloque esses presets"): there is ONE preset
+    // now — his settings (540p, 30 fps, fast textures on, shadows on, brightness 20,
+    // the bundle). Fresh installs get it, and installs on a removed profile (mali /
+    // 540p / torradeira) are migrated to it, with a one-time marker
+    // (opt_defaults_original); after that, a switch the player turned off stays off.
+    // The GPU no longer matters for the preset.
     // v2 (2026-12-06) is gone: it turned LSFG frame generation on by default (lsfg = 1 when the
     // ini didn't name the switch and no <dados>/lsfg file existed). Reverted the same day — Eai
     // doesn't want the input lag (frame generation shows the picture ~1 frame behind the game
@@ -138,94 +130,38 @@ final class Ini {
     static void applyMaliDefaults(File folder, boolean maliGpu) {
         if (folder == null) return;
         Ini ini = new Ini(folder);
-        // 0.3.4: the Equilibrado Mali profile is gone (it was the same as Equilibrado 540p except for
-        // shadows on). An install that still carries the "mali" marker becomes the Equilibrado: same
-        // 540p/30fps, shadows off. Idempotent — once the marker is "540p" this never runs again. A
-        // player who turned shadows back on by hand while on Mali loses them here and can turn them on
-        // again with the Shadows toggle.
-        if ("mali".equals(ini.get("opt_profile"))) {
-            ini.set("opt_profile", "540p");
-            ini.setOn("no_shadows", true);
-        }
-        // 0.3.5: the Equilibrado 540p profile used to turn fast textures OFF (accuracy over
-        // speed), but the log 52 proved the cost is ~1 ms/frame of texture hashing — and the
-        // user had it ON under Original. Equilibrado keeps fast textures ON now (a
-        // bundle-level optimization, not a visual cut). Installs already on 540p carry no
-        // fast_textures key (the old preset removed it): give them fast textures ON once.
-        // One-time marker (opt_defaults_fast540): without it the migration would fight the
-        // player — turning fast textures off by hand also removes the key, so the next start
-        // would turn it back on. With the marker, a player who turns it off keeps it off.
-        if ("540p".equals(ini.get("opt_profile")) && ini.get("opt_defaults_fast540") == null) {
-            ini.setOn("fast_textures", true);
-            ini.set("opt_defaults_fast540", "1");
-        }
         if (ini.get("opt_defaults_v1") == null) {
             applyBundle(ini);
             ini.set("opt_defaults_v1", "1");
         }
-        // The Equilibrado profile attempt has its own marker, set only on a start that knows the GPU:
-        // on a very first run gpu.txt doesn't exist yet (maliGpu false), and marking the attempt
-        // done then — as the v1 block used to, setting v1 after the profile branch — skipped the
-        // block on every later start, so the profile never applied on a fresh install. Now it
-        // runs on the first start that knows the GPU, exactly as the comment above promises.
-        if (maliGpu && ini.get("opt_defaults_profile") == null) {
-            // The Equilibrado profile below replaces the player's resolution and frame rate: snapshot
-            // them FIRST, before any write in this block, so turning the preset off later puts
-            // back what the player had (2026-12-06: before this the migration wrote low_end=1
-            // with no snapshot at all, and turning it off restored nothing). The same keys
-            // SettingsMenu.saveLowEndPrev writes, and only when no snapshot exists yet.
-            boolean freshProfile = ini.get("opt_profile") == null && ini.get("low_end") == null;
-            if (freshProfile && ini.get("low_end_prev_res") == null && ini.get("low_end_prev_fps") == null) {
-                ini.set("low_end_prev_res", chosen(ini, RESOLUTIONS));
-                ini.set("low_end_prev_fps", chosen(ini, FPS_CAPS));
-                ini.set("low_end_prev_fast", ini.on("fast_textures") ? "1" : "0");
-                ini.set("low_end_prev_bright", ini.get("color_brightness"));
-            }
+        // One preset only (2026-12-07): Eai's settings. Fresh installs get them, and
+        // installs on a removed profile (mali / 540p / torradeira) are migrated to them.
+        // One-time marker (opt_defaults_original); after that, manual switches survive.
+        if (ini.get("opt_defaults_original") == null) {
+            ini.set("low_end", null);
+            ini.setOn("resolution_1080", false);
+            ini.setOn("resolution_900", false);
+            ini.setOn("resolution_540", true);
+            ini.setOn("resolution_360", false);
             applyFpsCap(ini, "fps_30");
-            if (freshProfile) {
-                ini.set("low_end", "1");
-                ini.setOn("resolution_1080", false);
-                ini.setOn("resolution_900", false);
-                ini.setOn("resolution_540", true);
-                ini.setOn("resolution_360", false);
-                ini.setOn("no_shadows", true);
-                ini.setOn("fast_textures", true);
-                ini.set("opt_profile", "540p");
-            }
-            ini.set("opt_defaults_profile", "1");
+            ini.setOn("no_shadows", false);
+            ini.setOn("fast_textures", true);
+            ini.set("color_brightness", "20");
+            ini.set("opt_profile", "original");
+            applyBundle(ini);
+            ini.set("opt_defaults_original", "1");
         }
     }
 
-    // The resolution / frame-rate cap the player has now ("" when none is chosen — the same ""
-    // SettingsMenu.chosen returns), for the low-end snapshot above: the highest one on wins.
     private static final String[] RESOLUTIONS = {"resolution_360", "resolution_540", "resolution_900", "resolution_1080"};
     private static final String[] FPS_CAPS = {"fps_20", "fps_25", "fps_30", "fps_40", "fps_45", "60fps", "fps_90", "fps_120", "fps_144"};
-
-    private static String chosen(Ini ini, String[] keys) {
-        for (int i = keys.length - 1; i >= 0; i--)
-            if (ini.on(keys[i])) return keys[i];
-        return "";
-    }
 
     // The one frame-rate cap a profile chooses: every other cap key off first, so a leftover
     // fps_45/fps_90/fps_120/fps_144 (or 60fps) can't outrank it — window.cpp's fps_cap() checks
     // the higher caps before fps_30, so setOn("fps_30", true) alone left a stale fps_45 winning
-    // over the Equilibrado profile's 30. cap "" or null means no cap (the game's own limit).
+    // over the Mali profile's 30. cap "" or null means no cap (the game's own limit).
     static void applyFpsCap(Ini ini, String cap) {
         for (String k : FPS_CAPS) ini.setOn(k, k.equals(cap));
-    }
-
-    // The cap currently in force, alone: leftover cap keys off, keeping the one window.cpp would
-    // pick (its fps_cap() order below) — the effective cap doesn't change, only the stale keys
-    // that could outrank it later go away.
-    static void normalizeFpsCap(Ini ini) {
-        String cap = "";
-        for (String k : new String[] {"fps_144", "fps_120", "fps_90", "60fps", "fps_45", "fps_30", "fps_40", "fps_25", "fps_20"})
-            if (ini.on(k)) {
-                cap = k;
-                break;
-            }
-        applyFpsCap(ini, cap);
     }
 
     // Everything back to the defaults: the ini goes, and so do the old empty files of the given switches.
