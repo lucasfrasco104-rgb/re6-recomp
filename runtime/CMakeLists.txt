@@ -13,7 +13,13 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
   add_compile_options(-ffunction-sections -fdata-sections)
   add_link_options(-Wl,--gc-sections -Wl,--icf=safe -s)
   if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
-    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-O3;-flto;-march=armv8-a+simd;-fomit-frame-pointer;-DNDEBUG>)
+    add_compile_options(
+      $<$<COMPILE_LANGUAGE:C,CXX>:-O3>
+      $<$<COMPILE_LANGUAGE:C,CXX>:-flto>
+      $<$<COMPILE_LANGUAGE:C,CXX>:-march=armv8-a+simd>
+      $<$<COMPILE_LANGUAGE:C,CXX>:-fomit-frame-pointer>
+      $<$<COMPILE_LANGUAGE:C,CXX>:-DNDEBUG>
+    )
     add_link_options(-flto)
   endif()
 endif()
