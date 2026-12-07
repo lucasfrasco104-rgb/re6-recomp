@@ -49,12 +49,12 @@ const Settings& settings() {
     // Tela branca/lavada (teste do Eai 2026-12-05 14:22, DR 0.50x SEM SOMBRAS, 21 FPS): sem sombras o
     // governador desliga as sombras e a imagem já fica plana; o brilho do modo Torradeira (+60, ou
     // seja +0.30 em cada canal em colour_matrix) levanta os pretos para cinza e a tela inteira fica
-    // branca e sem contraste. Por isso, nos níveis sem sombras (0.50x sempre; 0.75x com shadow_off_75, mhr.ini)
+    // branca e sem contraste. Por isso, no nível sem sombras (0.50x sempre)
     // o brilho efetivo fica limitado a +20 e um pouco de contraste volta — o valor que o jogador escolheu
     // continua guardado no mhr.ini e vale de novo quando o nível subir. (dynres_level() está em commands.h,
-    // já incluído acima.)
+    // já incluído acima.) (2026-12-07, 0.3.7: shadow_off_75 removido.)
     const int level = nvn::dynres_level();
-    const bool no_shadows_now = level == 50 || (level == 75 && NVN_FLAG("shadow_off_75"));
+    const bool no_shadows_now = level == 50;
     static int logged_level = -1;
     if (no_shadows_now) {
         if (n.brightness > 20.0f) n.brightness = 20.0f;

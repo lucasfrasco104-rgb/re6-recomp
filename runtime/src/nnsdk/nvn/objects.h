@@ -412,10 +412,7 @@ struct DropStats {
     std::atomic<uint64_t> multi_exploded{0};  // llamadas vkCmdDraw* de multi-draws explotados, uno por sub-draw (sin
     // multiDrawIndirect: el driver stock de Mali no lo soporta, M2). Para el log de ritmo: cuántas llamadas cuesta
     // la explosión por frame, frente a los draws lógicos de arriba.
-    std::atomic<uint64_t> occlusion_culled{0};  // draws saltados por la oclusión del frame anterior (M1): para el
-    // log de ritmo, cuántos se recortan por frame de media, frente a los draws emitidos de arriba.
-    std::atomic<uint64_t> pixel_culled{0};  // (O8, 2026-12-06) draws saltados por el pixel cut (render_distance):
-    // para el log de ritmo, igual que occlusion_culled de arriba.
+    // (2026-12-07, 0.3.7: occlusion_culled / pixel_culled removidos junto com a oclusão M1 e o pixel cut O8.)
     std::atomic<uint64_t> pipelines_known{0}, pipelines_known_ns{0};  // already recorded: made in NvnSubmit, not on the threads
     std::atomic<uint64_t> translated_live{0}, translated_live_ns{0};  // traducciones (no de la caché) en NvnSubmit
     std::atomic<uint64_t> prefetched{0}, prefetch_ns{0};             // las del hilo de la precarga

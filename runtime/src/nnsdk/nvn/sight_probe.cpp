@@ -137,34 +137,6 @@ float sight_depth_to_distance(float d, float a, float b) {
 
 const SightReader* sight_reader() { return g_reader.setup() ? &g_reader : nullptr; }
 
-float SightProbe::grid_value(int slot) const {
-    if (!mapped || slot < 0 || slot >= kSlots) return 0.0f;
-    return value_at(*this, slot);
-}
-
-// Oclusión (M1): la rejilla sobre toda la imagen. Los píxeles son los centros de las celdas (la misma
-// conversión clip->píxel que fill(), con la fila invertida: la fila 0 de la textura es la parte de arriba).
-// Los slots que no usa la rejilla quedan en (0,0): píxeles válidos, valores que nadie lee.
-bool SightProbe::fill_grid(const Texture& depth, const float m[16], int grid_x, int grid_y) {
-    width = depth.desc.width, height = depth.desc.height, texture = &depth;
-    if (grid_x < 1 || grid_y < 1 || grid_x * grid_y > kSlots || width < 2 || height < 2 ||
-        (!buffer && !make_buffer(*this)))
-        return false;
-    const float ww = m[3] * m[3] + m[7] * m[7] + m[11] * m[11];
-    if (ww < 1e-6f) return false;
-    a = (m[2] * m[3] + m[6] * m[7] + m[10] * m[11]) / ww;
-    b = m[14] - a * m[15];
-    count = grid_x * grid_y;
-    int32_t at[kSlots][4] = {};
-    for (int r = 0; r < grid_y; r++)
-        for (int c = 0; c < grid_x; c++) {
-            at[r * grid_x + c][0] = (2 * c + 1) * width / (2 * grid_x);
-            at[r * grid_x + c][1] = height - 1 - (2 * r + 1) * height / (2 * grid_y);
-        }
-    memcpy(mapped, at, sizeof at);
-    return true;
-}
-
 bool SightProbe::fill(const Texture& depth, const float m[16]) {
     if (!nnsdk::re6_sight_wanted()) return false;
     nnsdk::SightPoint points[nnsdk::kSightPoints];

@@ -644,14 +644,14 @@ final class SettingsMenu {
         list.addView(rule(EDGE, 1));
     }
 
-    // The port's version (AndroidManifest's versionName, 0.3.6): the Figma frames show v1.3.7 / V0.9,
+    // The port's version (AndroidManifest's versionName, 0.3.7): the Figma frames show v1.3.7 / V0.9,
     // which are not real versions — the real one is shown instead.
     private String appVersion() {
         try {
             String v = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
-            return v != null ? v : "0.3.6";
+            return v != null ? v : "0.3.7";
         } catch (Exception e) {
-            return "0.3.6";
+            return "0.3.7";
         }
     }
 
@@ -1086,11 +1086,6 @@ final class SettingsMenu {
                 tr("AMD FSR 1: a sharper 720p picture on screen", "AMD FSR 1：屏幕上的 720p 画面更清晰"),
                 new String[] {tr("Off", "关"), tr("On", "开")},
                 () -> has("no_fsr") ? 0 : 1, v -> put("no_fsr", v == 0));
-        flag(tr("Fast depth test", "快速深度测试"),
-                tr("The colour pass skips hidden pixels earlier (it uses the depth test the GPU can reject fast with), "
-                        + "which can give a few more FPS, mostly on Adreno. Cut-out surfaces (leaves, fences, hair) keep the "
-                        + "game's own test so they don't turn into solid cards. Applies at once.", "在颜色绘制时提前剔除被遮挡的像素，部分 Adreno 设备可提升帧率。树叶、铁丝网、头发等镂空表面保留游戏的深度测试。立即生效。"),
-                "fast_depth", false);
         header(tr("Detail", "细节"));
         flag(tr("Occlusion results", "遮挡查询结果"),
                 tr("Copies the game asks the GPU to make for its CPU to read (such as visibility tests) are returned to the "

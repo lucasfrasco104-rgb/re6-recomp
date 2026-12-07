@@ -87,6 +87,11 @@ final class Ini {
         ini.setOn("vertex_cache_128", true);
         ini.setOn("upload_budget", true);
         ini.setOn("warmup_on_load", true);
+        // (2026-12-07, 0.3.7 FPS-ONLY: deswizzle caches off by default — 0 hits in every log, 4 sessions
+        // in a row (logs 51-54). no_deswizzle_cache is the master switch: it turns off the 32 MB RAM cache
+        // AND the disk cache (executor.cpp: the disk cache only runs when the RAM cache does), so one key
+        // covers both; the code stays, undiagnosed why it never stored anything, in case it is fixed later.)
+        ini.setOn("no_deswizzle_cache", true);
         // An old no_warmup (the Performance page's warm-up toggle) skips warm-up entirely in the
         // runtime even with warmup_on_load on — and every profile promises "warm-up back on", so
         // the bundle clears it. The toggle itself still writes the key when the player turns

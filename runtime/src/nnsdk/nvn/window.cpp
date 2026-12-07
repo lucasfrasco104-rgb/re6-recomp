@@ -441,8 +441,7 @@ DynamicResolution g_dynres;
 // load down the way a resolution drop would, without touching a target: 0.75x caps the game at 30 fps (with
 // 60 fps on it asks for 60 and the GPU, at ~35 ms a frame, can't keep up) and uses smaller vertex-cache
 // generations (less to re-copy at each rotation); 0.50x also turns the shadows off until it recovers (the
-// shadow pass doubles the draw calls, and the executor can skip it live) — and with shadow_off_75 (mhr.ini)
-// 0.75x turns them off too. Hysteresis, as in the approved
+// shadow pass doubles the draw calls, and the executor can skip it live). Hysteresis, as in the approved
 // mockup: down to 0.75x below 25 fps for 5 s, to 0.50x below 20 fps for 5 s; up one level only above 28 fps
 // for 10 s. Heat (Android thermal headroom) forces the same steps down. Loading screens don't count: the
 // game asks for 60 fps there and the GPU is busy with the load, not the scene.
@@ -799,8 +798,6 @@ void log_pace(const nvn::Window& w) {
     const uint64_t async = take(d.pipelines_async), skipped = take(d.draws_skipped);
     const uint64_t draws = take(d.draws);  // (2026-12-05) draws por frame: el dato que faltaba para evaluar la oclusión
     const uint64_t multi_exploded = take(d.multi_exploded);  // (2026-12-05, M2) llamadas vkCmdDraw* de multi-draws explotados por frame
-    const uint64_t occluded = take(d.occlusion_culled);  // (2026-12-05, M1) draws saltados por la oclusión por frame
-    const uint64_t pixel_cut = take(d.pixel_culled);  // (2026-12-06, O8) draws saltados por el pixel cut por frame
     const uint64_t pipeline_wait = take(d.pipeline_wait_ns);
     const uint64_t known = take(d.pipelines_known), known_ns = take(d.pipelines_known_ns);
     const uint64_t translated = take(d.translated_live), translated_ns = take(d.translated_live_ns);
@@ -820,7 +817,7 @@ void log_pace(const nvn::Window& w) {
             ? nvn::dynres_level() / 100.0 : static_cast<double>(kRates[g_dynres.level]);
         NVN_LOG("ritmo: %.1f fps, %llu frames de más de 40 ms (el peor %.0f ms), intervalo %d, resolución x%.3f (%llu cambios); "
                 "GPU del juego %.1f ms (peor "
-                "%.1f), GPU working %.1f ms/frame; ejecutor %.1f ms/frame (peor %.1f, %.1f esperando a la GPU), %llu draws/frame (%llu llamadas de multi-draw explotadas, %llu ocluidos/frame, %llu pixel/frame); pipelines en NvnSubmit %llu (%.0f ms), "
+                "%.1f), GPU working %.1f ms/frame; ejecutor %.1f ms/frame (peor %.1f, %.1f esperando a la GPU), %llu draws/frame (%llu llamadas de multi-draw explotadas); pipelines en NvnSubmit %llu (%.0f ms), "
                 "en segundo plano %llu (%.1f ms esperando pipelines), %llu draws omitidos por traducción, registradas %llu (%.0f ms); traducciones en NvnSubmit %llu (%.0f ms), precargadas %llu "
                 "(%.0f ms)\n",
                 frames / secs, static_cast<unsigned long long>(slow), worst_ns / 1e6, w.present_interval, shown_rate,
@@ -830,8 +827,6 @@ void log_pace(const nvn::Window& w) {
                 run_max / 1e6, wait / 1e6 / std::max<uint64_t>(frames, 1),
                 static_cast<unsigned long long>(draws / std::max<uint64_t>(frames, 1)),
                 static_cast<unsigned long long>(multi_exploded / std::max<uint64_t>(frames, 1)),
-                static_cast<unsigned long long>(occluded / std::max<uint64_t>(frames, 1)),
-                static_cast<unsigned long long>(pixel_cut / std::max<uint64_t>(frames, 1)),
                 static_cast<unsigned long long>(live), live_ns / 1e6,
                 static_cast<unsigned long long>(async), pipeline_wait / 1e6, static_cast<unsigned long long>(skipped),
                 static_cast<unsigned long long>(known), known_ns / 1e6, static_cast<unsigned long long>(translated), translated_ns / 1e6, static_cast<unsigned long long>(prefetched),

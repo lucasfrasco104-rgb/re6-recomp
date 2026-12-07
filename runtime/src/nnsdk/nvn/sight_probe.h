@@ -39,11 +39,6 @@ struct SightProbe {
     // false: nothing to read (nobody asks, or no buffer)
     bool fill(const Texture& depth, const float matrix[16]);
     void collect();
-    // Oclusión (M1, 2026-12-05): lo mismo que fill(), pero una rejilla regular sobre toda la imagen (grid_x por
-    // grid_y puntos, en los slots 0..grid_x*grid_y-1) en vez de los puntos del aim assist. No pide sight: se
-    // muestrea siempre que la escena tenga profundidad, para decidir en el frame siguiente qué draws están
-    // detrás de una pared. grid_value() lee el z/w de un slot, una vez la GPU ha corrido el dispatch.
-    bool fill_grid(const Texture& depth, const float matrix[16], int grid_x, int grid_y);
-    float grid_value(int slot) const;
+    // (2026-12-07, 0.3.7: fill_grid() / grid_value() removidos junto com a oclusão M1 — eram só dela.)
 };
 }  // namespace nvn
