@@ -5700,16 +5700,20 @@ VkSampler Executor::sampler(Sampler* s) {
     const bool lit = d.compare_mode != 0 && sampler_no_shadows_;
     // Mip bias (O2, 2026-12-05): a 360p el juego sigue muestreando los mips de resolución completa
     // — banda de memoria desperdiciada en el Mali, donde la banda es el cuello de botella. +1 cuando
-    // el juego arranca a 360p (Torradeira: <datos>/resolution_360, que el menú escribe en mhr.ini),
-    // +2 cuando el gobernador está en 0.50x. Cada sesgo en su propio VkSampler (vk_low / vk_low2),
+    // el juego arranca a 360p (Torradeira: <datos>/resolution_360, que el menú escribe en mhr.ini)
+    // e no 0.50x do governador. Cada sesgo en su propio VkSampler (vk_low / vk_low2),
     // como vk_lit para las sombras apagadas, para que el nivel pueda subir y bajar sin reconstruir
     // nada: el sampler creado a un nivel se queda para cuando se vuelve a ese nivel. En los de
     // comparación (sombras, un solo mip) el sesgo no hace nada, así que vk_lit no cambia.
     // <datos>/no_mip_bias lo apaga (en vivo). La imagen queda un poco más borrosa — a 360p ya lo es —
     // y puede cintilar en texturas lejanas; si molesta, ese interruptor lo quita.
+    // (2026-12-08, 0.3.9: a 0.50x era +2 — o fundo escuro do menu virava faixas: a textura 2 mips
+    // abaixo perde o detalhe fino que quebra o gradiente suave, e o olho vê os degraus 8-bit.
+    // +1 devolve um mip de detalhe. Não há sinal limpo de "menu do jogo aberto" no port
+    // (fps_cap() é o limite do NOSSO menu; o GameClock não é o main conhecido no log 55), então o
+    // nível é suavizado em geral, como o upstream (que não tem mip bias). vk_low2 fica reservado.)
     const float mip_bias = NVN_FLAG("no_mip_bias") ? 0.0f
-            : dynres_level() == 50 ? 2.0f
-            : NVN_FLAG("resolution_360") ? 1.0f : 0.0f;
+            : (dynres_level() == 50 || NVN_FLAG("resolution_360")) ? 1.0f : 0.0f;
     {
         static std::atomic<float> logged_bias{-1.0f};
         if (mip_bias != logged_bias.load(std::memory_order_relaxed)
@@ -5737,7 +5741,7 @@ VkSampler Executor::sampler(Sampler* s) {
     si.addressModeU = wrap(d.wrap[0]);
     si.addressModeV = wrap(d.wrap[1]);
     si.addressModeW = wrap(d.wrap[2]);
-    si.mipLodBias = d.lod_bias + mip_bias;  // (O2: +1 a 360p, +2 en DR 0.50x; 0 en los demás)
+    si.mipLodBias = d.lod_bias + mip_bias;  // (O2: +1 a 360p e em DR 0.50x; 0 en los demás — 0.3.9: era +2 a 0.50x)
     // Anisotrópico: el que pide el juego (antes se ignoraba y el suelo y las paredes se emborronaban en ángulo), y como
     // mínimo 4x en las texturas con mipmaps y filtro lineal. no_af al crear el sampler: como antes.
     {
