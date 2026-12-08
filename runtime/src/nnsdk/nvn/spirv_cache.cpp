@@ -184,7 +184,7 @@ void Cache::open(const std::string& path, uint64_t build) {
 
 void Cache::load() {
     const auto start = std::chrono::steady_clock::now();
-    const int fd = ::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    int fd = ::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
     std::vector<uint8_t> data;
     struct stat st {};
     if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0 && static_cast<uint64_t>(st.st_size) <= 2 * kMaxFile) {
@@ -231,7 +231,26 @@ void Cache::load() {
         memcpy(header, kMagic, 8);
         memcpy(header + 8, &kFormat, 4);
         memcpy(header + 16, &build_, 8);
-        if (ftruncate(fd, 0) == 0 && write_all(fd, header, sizeof header, 0)) valid = kHeaderSize;
+        // Atómico (como save_recent_pipelines en executor.cpp): el header va a path_+".tmp" y se
+        // renombra encima del fichero; si el proceso muere a medias, el fichero viejo sigue entero y
+        // la próxima sesión no lo ve roto (antes, ftruncate+write en el propio fichero dejaba el
+        // header rasgado y se perdía toda la caché). Sin fsync, como el resto de la caché.
+        const std::string tmp = path_ + ".tmp";
+        bool renamed = false;
+        if (const int tfd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666); tfd >= 0) {
+            renamed = write_all(tfd, header, sizeof header, 0);
+            if (close(tfd) != 0) renamed = false;
+            renamed = renamed && rename(tmp.c_str(), path_.c_str()) == 0;
+            if (!renamed) unlink(tmp.c_str());
+        }
+        if (renamed) {
+            // El fd viejo apunta al inodo viejo (ya sin nombre): cerrarlo y reabrir el fichero nuevo.
+            close(fd);
+            fd = ::open(path_.c_str(), O_RDWR | O_CLOEXEC);
+            valid = fd >= 0 ? kHeaderSize : 0;
+        } else if (ftruncate(fd, 0) == 0 && write_all(fd, header, sizeof header, 0)) {
+            valid = kHeaderSize;  // el rename falló: como antes
+        }
     }
     {
         std::lock_guard lock(mutex_);

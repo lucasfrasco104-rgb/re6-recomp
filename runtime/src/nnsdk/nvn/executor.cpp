@@ -1055,6 +1055,15 @@ struct Layout {
     uint64_t memo_epoch = 0;
     VkDescriptorSet memo_set = VK_NULL_HANDLE;
     std::vector<uint64_t> memo_key;
+    // Memo de la resolución (0.3.8): lo que resolvió el draw anterior con este layout (contents, offsets,
+    // buffers e imágenes), con la clave barata que lo valida y la época de resolución en que se guardó.
+    // Solo el hilo del ejecutor, como memo_set. Ver resolution_epoch_ en Executor.
+    uint64_t desc_memo_epoch = 0;
+    std::vector<uint64_t> desc_memo_key;
+    std::vector<uint64_t> desc_memo_contents;
+    std::vector<uint32_t> desc_memo_offsets;
+    std::vector<VkDescriptorBufferInfo> desc_memo_buffers;
+    std::vector<VkDescriptorImageInfo> desc_memo_images;
     // <datos>/templates: los descriptores del set 0 de los draws con vkUpdateDescriptorSetWithTemplate, en el orden en que
     // los escribe draw(); con la firma (binding y tipo de cada uno) que se comprueba en cada uso. Solo el hilo del ejecutor.
     VkDescriptorUpdateTemplate update_template = VK_NULL_HANDLE;
@@ -1653,6 +1662,9 @@ private:
     }
     bool dynamic_valid_ = false;
     uint64_t descriptor_epoch_ = 1;  // cambia en cada begin(): los sets recordados por los layouts caducan
+    uint64_t resolution_epoch_ = 1;  // cambia cuando un (address, size) resuelve a otro (buffer, offset): el memo de la resolución caduca
+    // Verificación del memo de la resolución (desc_memo_verify): draws comparados y divergentes en la ventana de perfil.
+    uint64_t desc_verify_checks_ = 0, desc_verify_bad_ = 0;
     // Perfil: pipelines creadas desde el último informe y lo que tardó el driver (en NvnSubmit, con el frame parado).
     uint64_t prof_pipelines_logged_ = 0, prof_pipeline_us_ = 0;
     std::unordered_map<uint64_t, uint64_t> prof_mirror_top_;  // perfil: bytes subidos por espejo (su dirección)
@@ -2089,6 +2101,8 @@ private:
     std::unordered_set<uint64_t> dup_seen_;
     uint64_t dup_total_ = 0, dup_draws_ = 0, dup_idle_ = 0, dup_indices_ = 0;
     bool cache_sets_ = true;   // interruptor no_set_cache (read_flags)
+    bool desc_memo_ = true;    // interruptor no_desc_memo (read_flags): memo de la resolución de descriptores
+    bool desc_memo_verify_ = false;  // interruptor desc_memo_verify (read_flags): solo compara, nunca usa el memo
     bool templates_ = false;   // interruptor plantillas (read_flags; apagado por defecto)
     bool skip_set1_ = true;    // interruptor no_skip_set1 (read_flags)
     // Escribe el set con la plantilla del layout (la crea con la primera escritura): false si no se puede (sin la función,
@@ -2380,6 +2394,7 @@ private:
     void note_erase(uint64_t start, const Overlay& o);
     // lost = false: lo suyo ya está en otro overlay (una unión lo copió): ni se cuenta ni se dice que se pierde.
     std::map<uint64_t, Overlay>::iterator erase_overlay(std::map<uint64_t, Overlay>::iterator it, bool lost = true) {
+        resolution_epoch_++;  // el rango deja de tener overlay: lo que resolvía a él resuelve a otra cosa
         {
             std::lock_guard lock(wb_mutex_);
             wb_state_.erase(it->first);
@@ -4024,6 +4039,8 @@ void Executor::read_flags() {
     fixed_samplers_ = !NVN_FLAG("no_fixed_sampler");
     image_base_120_ = !NVN_FLAG("image_base_128");
     cache_sets_ = !NVN_FLAG("no_set_cache");
+    desc_memo_ = !NVN_FLAG("no_desc_memo");  // (NVN_FLAG anota "switch no_desc_memo: on/off" en el boot)
+    desc_memo_verify_ = NVN_FLAG("desc_memo_verify");  // (idem: "switch desc_memo_verify: on/off")
     dup_count_ = NVN_FLAG("dup_count");
     // Repeated draws (O1, 2026-12-05): RE6 draws part of its second geometry pass twice with
     // nothing changed (782 of 4292 draws, 350,000 indices, in a Mercenaries scene on a Y700) —
@@ -9328,11 +9345,19 @@ void Executor::draw(const cmd::Draw& in) {
     static std::vector<VkDescriptorImageInfo> images;
     static std::vector<uint32_t> dynamic_offsets;
     static std::vector<uint64_t> contents;  // lo que define el set: buffers y tamaños, vistas y samplers
+    static std::vector<uint64_t> desc_key;  // clave barata del memo de la resolución (3.0)
+    static std::vector<uint32_t> desc_c0;   // ordinales del c0 del driver entre los recursos de buffer
+    static std::vector<uint64_t> desc_want_contents;  // (verify) copia del memo para comparar
+    static std::vector<uint32_t> desc_want_offsets;
+    static std::vector<VkDescriptorBufferInfo> desc_want_buffers;
+    static std::vector<VkDescriptorImageInfo> desc_want_images;
     writes.clear();
     buffers.clear();
     images.clear();
     dynamic_offsets.clear();
     contents.clear();
+    desc_key.clear();
+    desc_c0.clear();
     const bool dynamic = l.dynamic;
     auto push_buffer = [&](VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size) {
         if (dynamic) {
@@ -9348,7 +9373,127 @@ void Executor::draw(const cmd::Draw& in) {
     const VkDeviceSize ubo_align = std::max<VkDeviceSize>(context.props.limits.minUniformBufferOffsetAlignment, 16);
     const VkDeviceSize ssbo_align = std::max<VkDeviceSize>(context.props.limits.minStorageBufferOffsetAlignment, 16);
     uint8_t handles_cbuf[0x700];
-    for (int s = 0; s < kStages; s++) {
+    // 3.0 Clave barata del memo de la resolución (0.3.8, §2.3 del diseño): solo los inputs de la
+    // resolución — los rangos (address, size) de st_.bindings, las texturas ligadas (tex, view,
+    // sampler) y, si el shader lee el banco de handles, el hash de las tres tablas. Sin tocar
+    // overlays, espejos, copied_ ni staging. El c0 del driver queda fuera de la clave a propósito
+    // (se resuelve siempre, fresco) y sus ordinales se guardan para sustituir su entrada en el acierto.
+    // La vista se mete campo a campo (el struct tiene un byte de relleno sin inicializar: no se hashea
+    // entero); de cada textura, también su serial (único, nunca se reutiliza) y su revisión de
+    // residencia — el mismo par que usa el memo de vistas de view() para invalidarse.
+    {
+        uint32_t desc_buf_ordinal = 0;  // entre los recursos UBO/SSBO, en el orden del bucle de resolución
+        bool desc_handles_stage[kStages] = {};
+        for (int s = 0; s < kStages; s++) {
+            if (!st_.stages[s]) continue;
+            for (const Resource& r : st_.stages[s]->shader.resources) {
+                if (r.kind != Resource::UniformBuffer && r.kind != Resource::StorageBuffer) continue;
+                BufferRange range{};
+                if (r.kind == Resource::StorageBuffer) {
+                    const uint32_t base = kGraphicsStorageBase + kGraphicsStorageStride * s;
+                    if (r.cbuf_index == 0 && r.cbuf_offset >= base && r.cbuf_offset < base + 16 * kMaxStorage)
+                        range = st_.bindings[s].storage[(r.cbuf_offset - base) / 16];
+                } else {
+                    const int index = static_cast<int>(r.cbuf_index) - static_cast<int>(kUniformBankBase);
+                    if (index >= 0 && index < kMaxUniforms) range = st_.bindings[s].uniforms[index];
+                    if (r.cbuf_index == kShaderConstantsBank)
+                        range = {st_.stages[s]->constants, st_.stages[s]->constants_size};
+                    if (r.cbuf_index == kTextureHandleBank) {
+                        range.size = sizeof handles_cbuf;
+                        desc_handles_stage[s] = true;
+                    }
+                    if (r.cbuf_index == 0) range.size = kGraphicsDriverSize;
+                }
+                desc_key.push_back(range.address);
+                desc_key.push_back(range.size);
+                if (r.kind == Resource::UniformBuffer && r.cbuf_index == 0) desc_c0.push_back(desc_buf_ordinal);
+                desc_buf_ordinal++;
+                // Compactación dirigida por la GPU (prepass_args_/culled_draws_, :9360-9380): depende solo
+                // del rango y de d — se replica aquí, sin resolver nada, para que el acierto del memo no
+                // pierda el rewrite de los draws indirectos que vienen detrás. (prepass_args_ es solo
+                // traza y la traza desliga el memo, así que la hace el camino completo.)
+                if (r.kind == Resource::StorageBuffer && r.is_written && range.address && range.size == 20 &&
+                    d.index_type >= 0 && s == static_cast<int>(Stage::Geometry) && !d.indirect) {
+                    culled_draws_[range.address] = {d, frame_};
+                    const_cast<ProgramStage*>(st_.stages[s])->compaction_gs = true;
+                }
+            }
+        }
+        for (int s = 0; s < kStages; s++) {
+            if (!desc_handles_stage[s]) continue;
+            const StageBindings& sbind = st_.bindings[s];
+            uint64_t h = hash_bytes(sbind.textures, sizeof sbind.textures);
+            h = hash_bytes(sbind.samplers, sizeof sbind.samplers, h);
+            h = hash_bytes(sbind.combined_textures, sizeof sbind.combined_textures, h);
+            desc_key.push_back(h);
+        }
+    }
+    for (const BoundImage& b : textures) {
+        const Texture* t = b.tex;
+        desc_key.push_back(reinterpret_cast<uint64_t>(t));
+        desc_key.push_back(t ? t->serial : 0);
+        desc_key.push_back(t ? t->residency.revision : 0);
+        const TextureViewDesc& v = b.view;
+        desc_key.push_back(static_cast<uint64_t>(v.flags) | static_cast<uint64_t>(v.depth_stencil_mode) << 16 |
+                           static_cast<uint64_t>(static_cast<uint16_t>(v.base_level)) << 24 |
+                           static_cast<uint64_t>(static_cast<uint16_t>(v.levels)) << 40);
+        desc_key.push_back(static_cast<uint64_t>(static_cast<uint32_t>(v.base_layer)) |
+                           static_cast<uint64_t>(static_cast<uint32_t>(v.layers)) << 32);
+        desc_key.push_back(static_cast<uint64_t>(static_cast<uint32_t>(v.format)) |
+                           static_cast<uint64_t>(static_cast<uint32_t>(v.target)) << 32);
+        desc_key.push_back(static_cast<uint64_t>(v.swizzle[0]) | static_cast<uint64_t>(v.swizzle[1]) << 8 |
+                           static_cast<uint64_t>(v.swizzle[2]) << 16 | static_cast<uint64_t>(v.swizzle[3]) << 24);
+        if (b.r->kind == Resource::Image) {  // imagen de storage: su objetivo y su tipo entran en la clave
+            desc_key.push_back(reinterpret_cast<uint64_t>(b.storage_target));
+            desc_key.push_back(b.storage_target ? b.storage_target->serial : 0);
+            desc_key.push_back(b.r->texture_type);
+        } else {
+            desc_key.push_back(reinterpret_cast<uint64_t>(b.smp));
+        }
+    }
+    // Lo que sampler() lee en vivo y cambia qué VkSampler sale para el mismo Sampler* (el sesgo de mip
+    // y el nivel de DR): una vez por draw en la clave. Los demás (no_shadows, af_compare, game_af) se
+    // leen en read_flags, una vez por envío, así que dentro de un envío no cambian. separate_tables_
+    // cambia el rebuild del banco de handles, así que también va (con los handles de arriba).
+    desc_key.push_back(dynres_level());
+    desc_key.push_back((NVN_FLAG("no_mip_bias") ? 1ull : 0ull) | (NVN_FLAG("resolution_360") ? 2ull : 0ull) |
+                       (separate_tables_ ? 4ull : 0ull));
+    // El c0 del driver se resuelve siempre, fresco: sustituye su entrada en los vectores restaurados
+    // (o en la copia que se compara en verify). False si no hay staging para él (el draw se salta,
+    // como en el bucle de resolución).
+    auto refresh_desc_c0 = [&](std::vector<uint64_t>& c, std::vector<uint32_t>& offs,
+                               std::vector<VkDescriptorBufferInfo>& bufs) -> bool {
+        for (uint32_t ord : desc_c0) {
+            const VkDeviceSize size = dynamic ? c[2 * ord + 1] : bufs[ord].range;
+            auto a = graphics_c0(size, ubo_align);
+            if (!a.data) return false;
+            if (dynamic) {
+                c[2 * ord] = reinterpret_cast<uint64_t>(a.buffer);
+                offs[ord] = static_cast<uint32_t>(a.offset);
+            } else {
+                bufs[ord].buffer = a.buffer;
+                bufs[ord].offset = a.offset;
+            }
+        }
+        return true;
+    };
+    // 3.1 Acierto del memo: mismo layout, misma época de resolución, misma clave y mismo envío.
+    // En verify, traza o con loading_armed_, camino completo (la depuración y la detección de cargas
+    // quieren ver la resolución real).
+    bool desc_memo_hit = false;
+    if (desc_memo_ && !desc_memo_verify_ && frame_ != trace_frame_ && !vigilar_nan_ && !loading_armed_ &&
+        l.desc_memo_epoch == resolution_epoch_ && l.desc_memo_key == desc_key && l.memo_epoch == descriptor_epoch_) {
+        contents = l.desc_memo_contents;
+        if (dynamic) {
+            dynamic_offsets = l.desc_memo_offsets;
+        } else {
+            buffers = l.desc_memo_buffers;
+            images = l.desc_memo_images;
+        }
+        if (!refresh_desc_c0(contents, dynamic_offsets, buffers)) return;
+        desc_memo_hit = true;
+    }
+    for (int s = 0; s < kStages && !desc_memo_hit; s++) {
         if (!st_.stages[s]) continue;
         for (const Resource& r : st_.stages[s]->shader.resources) {
             if (r.kind != Resource::UniformBuffer && r.kind != Resource::StorageBuffer) continue;
@@ -9469,7 +9614,8 @@ void Executor::draw(const cmd::Draw& in) {
         }
     }
     prof_mark_sub(0, prof_sub);
-    for (BoundImage& b : textures) {
+    for (size_t ti = 0; !desc_memo_hit && ti < textures.size(); ti++) {
+        BoundImage& b = textures[ti];
         if (b.r->kind == Resource::Image) {  // storage image: sin sampler
             VkImageView iv = storage_view(b.tex, b.view, b.r->texture_type, b.storage_target);
             if (!iv) { skip_draw(8); return; }
@@ -9495,6 +9641,53 @@ void Executor::draw(const cmd::Draw& in) {
         } else images.push_back({sample, iv, VK_IMAGE_LAYOUT_GENERAL});
     }
     prof_mark_sub(1, prof_sub);
+    if (!desc_memo_hit) {
+        // 3.1b Guardar el memo (o verificarlo): tras resolver de verdad.
+        if (desc_memo_verify_) {
+            // Comparar lo resuelto con lo que el memo devolvería (con el c0 fresco, como en el acierto):
+            // una divergencia aquí es un punto de mutación fuera de la lista del §2.4.
+            if (l.desc_memo_epoch == resolution_epoch_ && l.desc_memo_key == desc_key &&
+                l.memo_epoch == descriptor_epoch_) {
+                desc_verify_checks_++;
+                desc_want_contents = l.desc_memo_contents;
+                desc_want_offsets = l.desc_memo_offsets;
+                desc_want_buffers = l.desc_memo_buffers;
+                desc_want_images = l.desc_memo_images;
+                bool ok = refresh_desc_c0(desc_want_contents, desc_want_offsets, desc_want_buffers);
+                const char* what = nullptr;
+                if (!ok || desc_want_contents != contents) what = "contents";
+                else if (dynamic && desc_want_offsets != dynamic_offsets) what = "offsets";
+                else if (!dynamic && (desc_want_buffers.size() != buffers.size() || desc_want_images.size() != images.size()))
+                    what = "buffers/images (tamaño)";
+                else if (!dynamic) {
+                    for (size_t i = 0; i < buffers.size() && !what; i++)
+                        if (desc_want_buffers[i].buffer != buffers[i].buffer || desc_want_buffers[i].offset != buffers[i].offset ||
+                            desc_want_buffers[i].range != buffers[i].range)
+                            what = "buffers";
+                    for (size_t i = 0; i < images.size() && !what; i++)
+                        if (desc_want_images[i].sampler != images[i].sampler ||
+                            desc_want_images[i].imageView != images[i].imageView ||
+                            desc_want_images[i].imageLayout != images[i].imageLayout)
+                            what = "images";
+                }
+                if (what) {
+                    desc_verify_bad_++;
+                    static int logged = 0;
+                    if (logged++ < 8)
+                        NVN_LOG("desc_memo verify: divergencia en %s (layout %p, frame %llu)\n", what,
+                                static_cast<const void*>(&l), static_cast<unsigned long long>(frame_));
+                }
+            }
+        }
+        if (desc_memo_ || desc_memo_verify_) {
+            l.desc_memo_epoch = resolution_epoch_;
+            l.desc_memo_key = desc_key;
+            l.desc_memo_contents = contents;
+            l.desc_memo_offsets = dynamic_offsets;
+            l.desc_memo_buffers = buffers;
+            l.desc_memo_images = images;
+        }
+    }
     // El set del draw anterior con este layout sirve si apunta a lo mismo (solo cambian los desplazamientos,
     // que van en el bind). Vale hasta el siguiente begin(): ahí se vacían los pools y se liberan buffers y vistas.
     VkDescriptorSet set = VK_NULL_HANDLE;
@@ -10202,6 +10395,7 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
             mirror_bytes_ -= it->second.size * (it->second.direct ? Mirror::kVersions : 1);
             retired_mirrors_.push_back(std::move(it->second));
             mirrors_.erase(it);
+            resolution_epoch_++;  // el espejo viejo se va: el rango deja de resolver a él
         }
         // Over the budget: let go of the mirrors no submit of this or the last frame read, the longest unread first (they
         // were only waiting for reap_mirrors' 300 frames), before giving up on this one
@@ -10215,6 +10409,7 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
             mirror_bytes_ -= oldest->second.size * (oldest->second.direct ? Mirror::kVersions : 1);
             retired_mirrors_.push_back(std::move(oldest->second));  // (destroyed once its last submit is done)
             mirrors_.erase(oldest);
+            resolution_epoch_++;  // sin presupuesto: el espejo viejo se va y el rango deja de resolver a él
         }
         if (mirror_bytes_ + size > budget) {
             static int logged = 0;
@@ -10246,6 +10441,7 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
                 static_cast<unsigned long long>(mirror_bytes_ >> 20));
         m = &(mirrors_[address] = std::move(fresh));
         base = address;
+        resolution_epoch_++;  // espejo nuevo: el rango pasa a resolver a él
         // DIAGNÓSTICO (ver note_gpu_write_vs_mirrors): overlays que la GPU ya escribió dentro del espejo nuevo.
         uint32_t written = 0;
         uint64_t first_at = 0, first_size = 0;
@@ -10322,6 +10518,7 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
         prof_mirror_top_[base] += m->size;
         m->cur = pick;
         m->buffer = m->versions[pick];
+        resolution_epoch_++;  // el espejo directo cambia de copia: el (buffer, offset) del rango cambió
         m->version_submit[pick] = submitted_.load(std::memory_order_relaxed) + 1;
         return m;
     }
@@ -10495,6 +10692,7 @@ bool Executor::promote_mirror(Mirror& m) {
     m.direct = true;
     m.cur = 0;
     m.buffer = m.versions[0];
+    resolution_epoch_++;  // el espejo pasa a directo: el (buffer, offset) del rango cambió
     mirror_bytes_ += m.size * (Mirror::kVersions - 1);
     prof_mirrors_direct_++;
     NVN_LOG("espejo directo: %llu KB en 3 copias que lee la GPU (se reescribía entero en cada frame)\n",
@@ -10518,6 +10716,7 @@ void Executor::reap_mirrors() {
             mirror_bytes_ -= it->second.size * (it->second.direct ? Mirror::kVersions : 1);
             destroy_mirror(it->second);
             it = mirrors_.erase(it);
+            resolution_epoch_++;  // el espejo se suelta: el rango deja de resolver a él
         } else {
             ++it;
         }
@@ -10829,6 +11028,7 @@ const Executor::Overlay* Executor::merge_overlays(uint64_t address, uint64_t siz
                 static_cast<unsigned long long>(address), static_cast<unsigned long long>(size),
                 for_read ? "una lectura" : "un rango escrito", parts.size(),
                 straddles ? "; tira los que sobresalen" : "", logged);
+    resolution_epoch_++;  // la unión (y sus trozos) son overlays nuevos: el mapeo cambió
     *offset = made->offset;
     return made;
 }
@@ -10890,6 +11090,7 @@ const Executor::Overlay* Executor::make_overlay(uint64_t address, uint64_t size,
     o.cpu_hash = range_hash(reinterpret_cast<const uint8_t*>(address), size);
     o.checked = submit_index_;
     *offset = o.offset;
+    resolution_epoch_++;  // overlay nuevo: el rango pasa a resolver a él
     if (vigilar_nan_) {  // DEPURACIÓN: quién lo crea y lo que copia de la memoria del juego
         Provenance& p = provenance_[address];
         p = {};
@@ -12960,6 +13161,11 @@ void Executor::profile_frame() {
     NVN_LOG("perfil descriptores (ms/frame): buffers %.1f, texturas %.1f, actualizar %.1f, reservar %.1f; dispatch %.1f; draws en total %.1f\n",
             prof_sub_us_[0] / timed, prof_sub_us_[1] / timed, prof_sub_us_[2] / timed, prof_sub_us_[3] / timed,
             prof_dispatch_us_ / timed, prof_draw_total_us_ / timed);
+    if (desc_memo_verify_) {  // una línea por ventana de perfil, sin spam por draw
+        NVN_LOG("desc_memo verify: %llu draws comparados con el memo, %llu divergentes (criterio: 0 en una sesión pesada)\n",
+                static_cast<unsigned long long>(desc_verify_checks_), static_cast<unsigned long long>(desc_verify_bad_));
+        desc_verify_checks_ = desc_verify_bad_ = 0;
+    }
     NVN_LOG("perfil: %.2f MB de uniform/storage buffers copiados por frame; espejos: %zu (%llu MB), %.2f MB subidos por frame "
             "(%.1f al empezar el envío); %llu directos, %.2f MB/frame escritos en ellos\n",
             prof_copied_bytes_ / double(period) / 1048576.0, mirrors_.size(), static_cast<unsigned long long>(mirror_bytes_ >> 20),

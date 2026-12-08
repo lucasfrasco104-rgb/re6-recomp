@@ -58,8 +58,29 @@ Loaded load(const std::string& path, const void* header, size_t header_size, siz
         out.ready = !out.cut || ftruncate(fd, static_cast<off_t>(used)) == 0;
     } else {
         out.reset = true;
-        out.ready = ftruncate(fd, 0) == 0 &&
-                    pwrite(fd, header, header_size, 0) == static_cast<ssize_t>(header_size);
+        // Atómico (como save_recent_pipelines y la caché de SPIR-V): el header va a path+".tmp" y se
+        // renombra encima; si el proceso muere a medias, el fichero viejo sigue entero y la próxima
+        // sesión lo vuelve a intentar en vez de ver un header rasgado. Sin fsync, como el resto.
+        // load() no guarda el fd (append() reabre cada vez), así que se cierra antes del rename.
+        close(fd);
+        const std::string tmp = path + ".tmp";
+        bool ok = false;
+        if (const int tfd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666); tfd >= 0) {
+            const auto* p = static_cast<const uint8_t*>(header);
+            size_t left = header_size;
+            ok = true;
+            while (left && ok) {
+                const ssize_t w = ::write(tfd, p, left);
+                if (w < 0 && errno == EINTR) continue;
+                ok = w > 0;
+                if (ok) p += w, left -= static_cast<size_t>(w);
+            }
+            if (::close(tfd) != 0) ok = false;
+            ok = ok && rename(tmp.c_str(), path.c_str()) == 0;
+            if (!ok) unlink(tmp.c_str());
+        }
+        out.ready = ok;
+        return out;
     }
     close(fd);
     return out;

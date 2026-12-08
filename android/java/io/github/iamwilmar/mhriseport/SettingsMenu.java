@@ -644,14 +644,14 @@ final class SettingsMenu {
         list.addView(rule(EDGE, 1));
     }
 
-    // The port's version (AndroidManifest's versionName, 0.3.7): the Figma frames show v1.3.7 / V0.9,
+    // The port's version (AndroidManifest's versionName, 0.3.8): the Figma frames show v1.3.7 / V0.9,
     // which are not real versions — the real one is shown instead.
     private String appVersion() {
         try {
             String v = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
-            return v != null ? v : "0.3.7";
+            return v != null ? v : "0.3.8";
         } catch (Exception e) {
-            return "0.3.7";
+            return "0.3.8";
         }
     }
 
