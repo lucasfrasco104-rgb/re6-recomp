@@ -1282,7 +1282,8 @@ final class TouchPad extends View {
             float max = b.width() * 0.92f;
             while (barText.measureText(label) > max && barText.getTextSize() > getHeight() * 0.022f)
                 barText.setTextSize(barText.getTextSize() - 1);
-            CharSequence fitted = android.text.TextUtils.ellipsize(label, barText, max, android.text.TextUtils.TruncateAt.END);
+            CharSequence fitted = android.text.TextUtils.ellipsize(label, new android.text.TextPaint(barText), max,
+                    android.text.TextUtils.TruncateAt.END);
             Paint.FontMetrics m = barText.getFontMetrics();
             c.drawText(fitted.toString(), b.centerX(), b.centerY() - (m.ascent + m.descent) / 2, barText);
         }
@@ -1294,7 +1295,7 @@ final class TouchPad extends View {
                                         "拖动按键可移动位置；点选按键后，点「设置」调整大小、外观和拖动转视角。")
                                    : tr("Chosen: ", "已选中：") + label(selected);
         rect.set(barItem(0).left, barItem(0).bottom, barItem(BAR_ITEMS - 1).right, barItem(0).bottom + getHeight() * 0.06f);
-        CharSequence fitted = android.text.TextUtils.ellipsize(hint, barText, getWidth() * 0.94f,
+        CharSequence fitted = android.text.TextUtils.ellipsize(hint, new android.text.TextPaint(barText), getWidth() * 0.94f,
                 android.text.TextUtils.TruncateAt.END);
         c.drawText(fitted.toString(), rect.centerX(), rect.centerY() + getHeight() * 0.012f, barText);
     }
