@@ -2163,6 +2163,8 @@ final class SettingsMenu {
         olp.setMargins(0, dp(4), 0, 0);
         outer.setLayoutParams(olp);
         outer.setBackground(plate(ROW, 1, 2));
+        outer.setFocusable(true);
+        outer.setOnFocusChangeListener((v, focused) -> outer.setBackground(plate(focused ? 0xFF1D3A5C : ROW, focused ? 2 : 1, 2)));
         LinearLayout r = new LinearLayout(activity);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(dp(14), dp(10), dp(8), dp(10));
@@ -2241,6 +2243,9 @@ final class SettingsMenu {
             r.setGravity(Gravity.CENTER_VERTICAL);
             r.setPadding(dp(14), dp(12), dp(14), dp(12));
             r.setBackground(on ? gold() : plate(ROW, 1, 2));
+            r.setFocusable(true);
+            r.setOnFocusChangeListener((v, focused) ->
+                    r.setBackground(focused ? plate(0xFF1D3A5C, 2, 2) : on ? gold() : plate(ROW, 1, 2)));
             TextView name = text((on ? "◆  " : "") + options[i], 16, on ? INK : CREAM, on);
             r.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             if (on) r.addView(text("◆", 14, INK, true));

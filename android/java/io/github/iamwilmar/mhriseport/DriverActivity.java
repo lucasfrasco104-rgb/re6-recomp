@@ -142,6 +142,9 @@ public final class DriverActivity extends Activity {
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(dp(14), dp(10), dp(8), dp(10));
         r.setBackground(plate(on ? 0xFF1A3352 : ROW, on ? 2 : 1, 2));
+        r.setFocusable(true);
+        r.setOnFocusChangeListener((v, focused) ->
+                r.setBackground(plate(focused ? 0xFF1D3A5C : on ? 0xFF1A3352 : ROW, focused || on ? 2 : 1, 2)));
         TextView mark = text(on ? "✓" : "", 18, GOLD, true);
         mark.setGravity(Gravity.CENTER);
         r.addView(mark, new LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -207,6 +210,9 @@ public final class DriverActivity extends Activity {
             TextView o = text((on ? "◆  " : "") + options[i], 16, on ? GOLD : CREAM, on);
             o.setPadding(dp(14), dp(12), dp(14), dp(12));
             o.setBackground(plate(on ? 0xFF1A3352 : ROW, on ? 2 : 1, 2));
+            o.setFocusable(true);
+            o.setOnFocusChangeListener((v, focused) ->
+                    o.setBackground(plate(focused ? 0xFF1D3A5C : on ? 0xFF1A3352 : ROW, focused || on ? 2 : 1, 2)));
             o.setOnClickListener(v -> {
                 d.dismiss();
                 if (k != current) pick.accept(k);
@@ -227,7 +233,7 @@ public final class DriverActivity extends Activity {
     }
 
     private void say(String s, boolean bad) {
-        status.setText(s);
+        status.setText(Pt.tr(s));
         status.setTextColor(bad ? 0xFFE07060 : CREAM);
         status.setVisibility(View.VISIBLE);
     }
@@ -446,6 +452,7 @@ public final class DriverActivity extends Activity {
         TextView b = text(s, 16, main ? SettingsMenu.INK : CREAM, true);
         b.setGravity(Gravity.CENTER);
         b.setBackground(plate(main ? GOLD : 0xFF1A3352, 1, 4));
+        b.setFocusable(true);
         return b;
     }
 
@@ -466,7 +473,7 @@ public final class DriverActivity extends Activity {
 
     private TextView text(String s, int sp, int color, boolean bold) {
         TextView t = new TextView(this);
-        t.setText(s);
+        t.setText(Pt.tr(s));
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * scale());
         t.setTextColor(color);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);

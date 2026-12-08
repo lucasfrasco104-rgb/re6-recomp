@@ -80,8 +80,8 @@ final class TextPrompt {
         if (error.isEmpty()) note.setVisibility(TextView.GONE);
         box.addView(note);
         if (maxLength > 0) {
-            String limits = minLength > 1 ? minLength + " to " + maxLength + " characters"
-                    : "Up to " + maxLength + " characters";
+            String limits = minLength > 1 ? minLength + Pt.tr(" to ") + maxLength + Pt.tr(" characters")
+                    : Pt.tr("Up to ") + maxLength + Pt.tr(" characters");
             if (chinese) limits = minLength > 1 ? minLength + " 至 " + maxLength + " 个字符" : "最多 " + maxLength + " 个字符";
             box.addView(text(limits, 13, SettingsMenu.DIM, false));
         }
@@ -90,7 +90,8 @@ final class TextPrompt {
         Runnable accept = () -> {
             String s = edit.getText().toString();
             if (s.length() < Math.max(minLength, 0)) {
-                note.setText(chinese ? "至少需要 " + minLength + " 个字符。" : "It needs at least " + minLength + " characters.");
+                note.setText(chinese ? "至少需要 " + minLength + " 个字符。"
+                        : Pt.tr("It needs at least ") + minLength + Pt.tr(" characters."));
                 note.setVisibility(TextView.VISIBLE);
                 return;
             }
@@ -163,7 +164,7 @@ final class TextPrompt {
 
     private TextView text(String s, int sp, int color, boolean bold) {
         TextView t = new TextView(activity);
-        t.setText(s);
+        t.setText(Pt.tr(s));
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * scale);
         t.setTextColor(color);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);

@@ -185,7 +185,7 @@ public final class SetupActivity extends Activity {
             tr("└─ DLC (optional)", "└─ DLC（可选）"),
             tr("     <title ID>/romfs", "     <标题 ID>/romfs"),
         }, 0, 1, 4, 7));
-        LinearLayout right = column(cols, tr("GAME VERSION " + Game.VERSION, "游戏版本 " + Game.VERSION));
+        LinearLayout right = column(cols, tr("GAME VERSION ", "游戏版本 ") + Game.VERSION);
         right.addView(notes(tr((Game.UPDATE_MARKER == null ? "Use the base game's ExeFS and RomFS, or both from the 1.0.2 update (the RomFS with the update applied).\n\n"
                         : "Use the ExeFS from this update and the base RomFS with the update applied.\n\n")
                         + "Setup searches the folder you choose and its subfolders. Keep each DLC’s title ID in its folder name.\n\n"
@@ -480,6 +480,15 @@ public final class SetupActivity extends Activity {
         finish();
     }
 
+    private String appVersion() {
+        try {
+            android.content.pm.PackageInfo p = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return "v" + p.versionName + " (" + p.getLongVersionCode() + ")";
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
+
     // ---- files/ ---------------------------------------------------------------------------------------------------------
 
     private File saved(String name) {
@@ -539,6 +548,9 @@ public final class SetupActivity extends Activity {
         TextView t = text(title, 20, GOLD, true);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         heading.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView build = text(appVersion(), 12, DIM, false);
+        build.setPadding(0, 0, dp(10), 0);
+        heading.addView(build);
         if (redraw != null) {
             Button language = new Button(this);
             language.setAllCaps(false);

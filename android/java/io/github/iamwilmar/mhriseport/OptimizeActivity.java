@@ -1,6 +1,7 @@
 package io.github.iamwilmar.mhriseport;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.content.Intent;
 import android.graphics.Typeface;
@@ -47,7 +48,7 @@ public final class OptimizeActivity extends Activity {
 
     private static final int WINE = 0xFF08101A, PANEL = 0xFF0C1622, LIT = 0xFF1D3A5C, BRONZE = 0xFF1A3352;
     private static final int EDGE = SettingsMenu.EDGE, GOLD = SettingsMenu.GOLD, CREAM = SettingsMenu.CREAM;
-    private static final int DIM = 0xFF8FA2B8, GOOD = 0xFF8FD8A8;
+    private static final int DIM = 0xFF8FA2B8, GOOD = 0xFF8FD8A8, ALERT = 0xFFFF9678;
 
     private boolean chinese, portuguese, manual, busy;
     private File data;
@@ -108,9 +109,9 @@ public final class OptimizeActivity extends Activity {
         TextView title = text(tr("OPTIMIZATION", "优化", "OTIMIZAÇÃO"), 20, GOLD, true);
         title.setGravity(Gravity.CENTER);
         top.addView(title);
-        TextView intro = text(tr("Last step before the game. “Original” restores the settings that ran best on this device.",
-                "启动游戏前的最后一步。“原始”会恢复这台设备上运行最好的设置。",
-                "Última etapa antes do jogo. “Original” restaura as configurações que rodaram melhor neste aparelho."), 14, CREAM, false);
+        TextView intro = text(tr("Last step before the game. Choose a profile or keep your custom settings.",
+                "启动游戏前的最后一步。请选择配置，或保留自定义设置。",
+                "Última etapa antes do jogo. Escolha um perfil ou mantenha suas configurações personalizadas."), 14, CREAM, false);
         intro.setGravity(Gravity.CENTER);
         intro.setPadding(0, dp(4), 0, 0);
         top.addView(intro);
@@ -146,21 +147,21 @@ public final class OptimizeActivity extends Activity {
         llp.bottomMargin = dp(8);
         left.addView(line, llp);
         TextView notes = text(tr(
-                "Original: no shadows, fast textures, no GPU read-back, 60 fps mode; the rest back to the defaults. In the logs, textures as ASTC froze the game for seconds and the CPU clock boost overheated the phone.\n\n"
-                        + "Shadows: they draw the scene twice, so they cost both the GPU and the CPU (15-22 fps on this GPU).\n\n"
-                        + "FPS: the screen is 60 Hz, so 60 and 30 pace evenly.\n\n"
-                        + "Skipped pipelines: a pipeline whose build crashed the driver is skipped from then on, so its objects are not drawn (missing arms, faces). Clearing the list makes the game try them again.\n\n"
-                        + "Shader cache: it is what keeps new shaders from stuttering. Clear it only if it is corrupt.",
-                "原始：关闭阴影，快速纹理，不回读 GPU，60 帧模式；其余恢复默认。日志显示，ASTC 纹理会让游戏卡住好几秒，CPU 频率提升会让手机过热。\n\n"
-                        + "阴影：会把场景绘制两次，因此 GPU 和 CPU 都会受影响（这块 GPU 上为 15-22 帧）。\n\n"
-                        + "帧率：屏幕为 60 Hz，所以 60 和 30 帧节奏均匀。\n\n"
-                        + "跳过的管线：构建时让驱动崩溃的管线之后会被跳过，其模型不再绘制（缺手臂、缺脸）。清除列表后游戏会重新尝试。\n\n"
-                        + "着色器缓存：它能避免新着色器造成卡顿。仅在缓存损坏时清除。",
-                "Original: sem sombras, texturas rápidas, sem leitura de volta da GPU, modo 60 FPS; o resto volta ao padrão. Nos logs, texturas em ASTC travaram o jogo por segundos e o boost de clock da CPU esquentou o celular.\n\n"
-                        + "Sombras: desenham a cena duas vezes, então pesam na GPU e na CPU (15-22 FPS nesta GPU).\n\n"
-                        + "FPS: a tela é de 60 Hz, então 60 e 30 têm ritmo uniforme.\n\n"
-                        + "Pipelines ignorados: um pipeline cuja compilação travou o driver passa a ser pulado, então os objetos dele não são desenhados (sem braço, sem rosto). Limpar a lista faz o jogo tentar de novo.\n\n"
-                        + "Cache de shaders: é ele que evita travadas com shaders novos. Limpe só se estiver corrompido."), 13, DIM, false);
+                "Mali stable: 360p, 30 fps, no shadows and redundant post-pass barriers skipped. Recommended for weaker Mali GPUs; the picture is softer, but the pace should be steadier.\n\n"
+                        + "Balanced: 540p and up to 60 fps, with the same safe performance defaults.\n\n"
+                        + "Shadows draw the scene twice and cost both GPU and CPU time.\n\n"
+                        + "Skipped pipelines: an object whose pipeline crashed the driver may not be drawn. Clear the list only to try it again.\n\n"
+                        + "Shader cache prevents stuttering when content appears again. Clear it only if it is corrupt.",
+                "Mali 稳定：360p、30 帧、关闭阴影并跳过冗余的渲染后屏障。推荐较弱的 Mali GPU；画面较柔和，但帧率应更稳定。\n\n"
+                        + "均衡：540p，最高 60 帧，其余安全性能默认值相同。\n\n"
+                        + "阴影会绘制两次场景，增加 GPU 和 CPU 负担。\n\n"
+                        + "跳过的管线：管线导致驱动崩溃的物体可能不显示。仅在需要重试时清除列表。\n\n"
+                        + "着色器缓存可避免相同内容再次出现时卡顿。仅在缓存损坏时清除。",
+                "Mali estável: 360p, 30 FPS, sem sombras e sem barreiras redundantes após render passes. Recomendado para GPUs Mali mais fracas; a imagem fica mais suave, mas o ritmo deve ficar mais estável.\n\n"
+                        + "Equilibrado: 540p e até 60 FPS, com os mesmos padrões seguros de desempenho.\n\n"
+                        + "Sombras desenham a cena duas vezes e pesam na GPU e na CPU.\n\n"
+                        + "Pipelines ignorados: um objeto cuja pipeline travou o driver pode não aparecer. Limpe a lista apenas para tentar novamente.\n\n"
+                        + "O cache de shaders evita travadas quando o conteúdo aparece de novo. Limpe somente se estiver corrompido."), 13, DIM, false);
         notes.setLineSpacing(dp(2), 1);
         left.addView(notes);
         body.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
@@ -173,18 +174,24 @@ public final class OptimizeActivity extends Activity {
 
         if (data != null) {
             heading(right, tr("PROFILE", "配置", "PERFIL"));
-            side(right, tr("Original (recommended)", "原始（推荐）", "Original (recomendado)"), v ->
+            side(right, tr("Mali stable: 360p / 30 fps (recommended)", "Mali 稳定：360p / 30 帧（推荐）",
+                    "Mali estável: 360p / 30 FPS (recomendado)"), v -> work(() -> doneMessage, this::maliStable));
+            side(right, tr("Balanced: 540p / up to 60 fps", "均衡：540p / 最高 60 帧", "Equilibrado: 540p / até 60 FPS"), v ->
                     work(() -> doneMessage, this::original));
             heading(right, tr("GRAPHICS", "画面", "GRÁFICOS"));
             side(right, tr("Shadows: on / off", "阴影：开 / 关", "Sombras: ligar / desligar"), v ->
                     work(() -> doneMessage, () -> flip("no_shadows", true, "Shadows", "阴影", "Sombras")));
             side(right, tr("FPS mode: 30 / 60", "帧率模式：30 / 60", "Modo de FPS: 30 / 60"), v ->
                     work(() -> doneMessage, () -> flip("60fps", false, "60 fps mode", "60 帧模式", "Modo 60 FPS")));
+            side(right, tr("Lighter post-pass barriers (Mali): on / off", "更轻的渲染后屏障（Mali）：开 / 关",
+                    "Barreiras leves após render pass (Mali): ligar / desligar"), v ->
+                    work(() -> doneMessage, () -> flip("no_tight_barriers", true, "Lighter barriers", "轻量屏障",
+                            "Barreiras leves")));
             heading(right, tr("MAINTENANCE", "维护", "MANUTENÇÃO"));
             side(right, tr("Clear skipped pipelines", "清除跳过的管线列表", "Limpar pipelines ignorados"), v ->
-                    work(tr("Skipped list cleared.", "已清除跳过列表。", "Lista de ignorados limpa."), () -> new File(data, "pipeline_skip.txt").delete()));
-            side(right, tr("Clear shader cache", "清除着色器缓存", "Limpar cache de shaders"), v ->
-                    work(tr("Shader cache cleared.", "已清除着色器缓存。", "Cache de shaders limpo."), () -> wipe(new File(data, "shaders"), false)));
+                    work(tr("Skipped list cleared.", "已清除跳过列表。", "Lista de ignorados limpa."),
+                            () -> requireGone(new File(data, "pipeline_skip.txt"))));
+            side(right, tr("Clear shader cache", "清除着色器缓存", "Limpar cache de shaders"), v -> confirmShaderWipe());
         }
         heading(right, tr("THIS SCREEN", "此界面", "ESTA TELA"));
         hideButton = side(right, "", v -> {
@@ -241,17 +248,21 @@ public final class OptimizeActivity extends Activity {
             long shaders = size(new File(data, "shaders"));
             int skipped = countLines(new File(data, "pipeline_skip.txt"));
             Ini ini = new Ini(data);
-            boolean original = ini.on("no_shadows") && ini.on("60fps") && ini.on("fast_textures") && ini.on("no_readback_copies")
-                    && !ini.on("bc_astc") && !ini.on("no_af") && !ini.on("no_motion_blur") && !ini.on("no_lens_flare")
-                    && !ini.on("adpf_boost") && !ini.on("no_fsr") && !ini.on("no_async_shaders") && !ini.on("async_present");
+            boolean stable = ini.on("resolution_360") && ini.on("fps_30") && !ini.on("60fps");
+            boolean original = ini.on("resolution_540") && ini.on("no_shadows") && ini.on("60fps") && ini.on("fast_textures")
+                    && ini.on("no_readback_copies") && !ini.on("bc_astc") && !ini.on("no_af") && !ini.on("no_motion_blur")
+                    && !ini.on("no_lens_flare") && !ini.on("adpf_boost") && !ini.on("no_fsr") && !ini.on("no_async_shaders")
+                    && !ini.on("async_present");
             SpannableStringBuilder b = new SpannableStringBuilder();
-            append(b, tr("Profile: ", "配置：", "Perfil: ") + (original ? tr("Original", "原始", "Original")
-                    : tr("custom", "自定义", "personalizado")) + "\n\n", GOLD);
+            String profile = stable ? tr("Mali stable", "Mali 稳定", "Mali estável")
+                    : original ? tr("Balanced", "均衡", "Equilibrado") : tr("custom", "自定义", "personalizado");
+            append(b, tr("Profile: ", "配置：", "Perfil: ") + profile + "\n\n", GOLD);
             check(b, tr("Shadows", "阴影", "Sombras"), !ini.on("no_shadows"));
             check(b, tr("60 fps mode", "60 帧模式", "Modo 60 FPS"), ini.on("60fps"));
             check(b, tr("Fast textures", "快速纹理", "Texturas rápidas"), ini.on("fast_textures"));
             check(b, tr("No GPU read-back", "不回读 GPU", "Sem leitura GPU"), ini.on("no_readback_copies"));
             check(b, tr("Textures as ASTC", "ASTC 纹理", "Texturas ASTC"), ini.on("bc_astc"));
+            check(b, tr("Lighter barriers", "轻量屏障", "Barreiras leves"), !ini.on("no_tight_barriers"));
             append(b, "\n" + tr("Skipped pipelines: ", "跳过的管线：", "Pipelines ignorados: ") + skipped + "\n", CREAM);
             append(b, tr("Shader cache: ", "着色器缓存：", "Cache de shaders: ") + human(shaders), CREAM);
             runOnUiThread(() -> report.setText(b));
@@ -278,24 +289,66 @@ public final class OptimizeActivity extends Activity {
         busy = true;
         say(tr("Working…", "处理中…", "Trabalhando…"), GOLD);
         new Thread(() -> {
+            String failure = null;
             try {
                 job.run();
             } catch (RuntimeException e) {
-                // whatever couldn't be changed stays; the status shows it
+                failure = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
             }
+            final String error = failure;
             runOnUiThread(() -> {
                 busy = false;
-                say(done.get(), GOOD);
+                say(error == null ? done.get() : tr("Could not finish: ", "未能完成：", "Não foi possível concluir: ") + error,
+                        error == null ? GOOD : ALERT);
                 refresh();
             });
         }, "Optimize").start();
     }
 
+    private void confirmShaderWipe() {
+        if (busy) return;
+        new AlertDialog.Builder(this)
+                .setTitle(tr("Clear shader cache?", "清除着色器缓存？", "Limpar cache de shaders?"))
+                .setMessage(tr("Shaders will be translated again when needed. This can cause stuttering on the next runs; "
+                        + "keep the cache unless it is corrupt.", "着色器将在需要时重新翻译，下次运行可能卡顿。除非缓存损坏，否则建议保留。",
+                        "Os shaders serão traduzidos novamente quando necessários. Isso pode causar travadas nas próximas "
+                                + "execuções; mantenha o cache, a menos que esteja corrompido."))
+                .setNegativeButton(tr("Cancel", "取消", "Cancelar"), null)
+                .setPositiveButton(tr("Clear cache", "清除缓存", "Limpar cache"), (dialog, which) ->
+                        work(tr("Shader cache cleared.", "已清除着色器缓存。", "Cache de shaders limpo."), () -> {
+                            if (!wipe(new File(data, "shaders"), false))
+                                throw new RuntimeException(tr("some files could not be deleted", "部分文件无法删除",
+                                        "alguns arquivos não puderam ser apagados"));
+                        })).show();
+    }
+
+    private static void requireGone(File file) {
+        if (file.exists() && !file.delete())
+            throw new RuntimeException("could not delete " + file.getName());
+    }
+
+    private void maliStable() {
+        Ini ini = new Ini(data);
+        resolution(ini, "resolution_360");
+        frameRates(ini, false);
+        commonProfile(ini);
+        doneMessage = tr("Mali stable profile applied: 360p, 30 fps and lighter GPU barriers.",
+                "已应用 Mali 稳定配置：360p、30 帧和更轻的 GPU 屏障。",
+                "Perfil Mali estável aplicado: 360p, 30 FPS e barreiras de GPU mais leves.");
+    }
+
     // The settings this device ran best with, and every switch the optimization experiments touched back to its default.
     private void original() {
         Ini ini = new Ini(data);
+        resolution(ini, "resolution_540");
+        frameRates(ini, true);
+        commonProfile(ini);
+        doneMessage = tr("Balanced settings restored: 540p and up to 60 fps.", "已恢复均衡设置：540p，最高 60 帧。",
+                "Configurações equilibradas restauradas: 540p e até 60 FPS.");
+    }
+
+    private void commonProfile(Ini ini) {
         ini.setOn("no_shadows", true);
-        ini.setOn("60fps", true);
         ini.setOn("fast_textures", true);
         ini.setOn("no_readback_copies", true);
         ini.setOn("bc_astc", false);
@@ -306,7 +359,20 @@ public final class OptimizeActivity extends Activity {
         ini.setOn("no_fsr", false);
         ini.setOn("no_async_shaders", false);
         ini.setOn("async_present", false);
-        doneMessage = tr("Original settings restored.", "已恢复原始设置。", "Configurações originais restauradas.");
+        ini.setOn("lsfg", false);
+        ini.setOn("no_tight_barriers", false);
+    }
+
+    private void resolution(Ini ini, String selected) {
+        for (String name : new String[] {"resolution_1080", "resolution_900", "resolution_720", "resolution_648",
+                "resolution_576", "resolution_540", "resolution_480", "resolution_432", "resolution_360", "resolution_240"})
+            ini.setOn(name, name.equals(selected));
+    }
+
+    private void frameRates(Ini ini, boolean sixty) {
+        ini.setOn("60fps", sixty);
+        for (String name : new String[] {"fps_144", "fps_120", "fps_90", "fps_45", "fps_40", "fps_30", "fps_25", "fps_20"})
+            ini.setOn(name, !sixty && name.equals("fps_30"));
     }
 
     // One switch flipped. invert: the switch is the opposite of what the button names (no_shadows against Shadows).
@@ -327,11 +393,14 @@ public final class OptimizeActivity extends Activity {
         return n;
     }
 
-    // Everything inside f (and f itself when self is true)
-    private static void wipe(File f, boolean self) {
+    // Everything inside f (and f itself when self is true). False means something remained.
+    private static boolean wipe(File f, boolean self) {
+        if (!f.exists()) return true;
+        boolean ok = true;
         File[] items = f.listFiles();
-        if (items != null) for (File item : items) wipe(item, true);
-        if (self) f.delete();
+        if (items != null) for (File item : items) if (!wipe(item, true)) ok = false;
+        if (self && f.exists() && !f.delete()) ok = false;
+        return ok;
     }
 
     private static int countLines(File f) {

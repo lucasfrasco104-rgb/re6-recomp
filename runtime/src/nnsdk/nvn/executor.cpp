@@ -3850,7 +3850,10 @@ void Executor::read_flags() {
     opt_.store_ops = !NVN_FLAG("no_store_ops");
     opt_.area = !NVN_FLAG("no_area");
     opt_.ubwc = !NVN_FLAG("no_ubwc");  // solo para las imágenes que se creen a partir de ahora
-    pass_end_is_barrier_ = NVN_FLAG("tight_barriers_pass");
+    // On Mali, a render pass's external dependency already orders its work with what follows. Avoid a second full
+    // barrier immediately after it (43 of 45 barriers/frame in the RE6 Mali-G57 log). no_tight_barriers is the escape.
+    const bool mali = vk() && vk()->props.vendorID == 0x13B5;
+    pass_end_is_barrier_ = !NVN_FLAG("no_tight_barriers") && (mali || NVN_FLAG("tight_barriers_pass"));
     merge_passes_ = NVN_FLAG("merged_passes");
     async_pipelines_ = !NVN_FLAG("no_async_pipelines") && !serial_pipelines_;
     low_table_ = !NVN_FLAG("no_low_table");

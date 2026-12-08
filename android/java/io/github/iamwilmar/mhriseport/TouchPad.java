@@ -1008,7 +1008,9 @@ final class TouchPad extends View {
     private float gridStep() { return getHeight() / 40f; }
 
     private RectF barItem(int i) {
-        float h = getHeight() * 0.085f, w = getHeight() * 0.17f, gap = h * 0.3f;
+        float h = getHeight() * 0.085f, gap = h * 0.3f;
+        // Fit every action on narrow screens, including longer Portuguese labels.
+        float w = Math.min(getHeight() * 0.17f, (getWidth() * 0.96f - (BAR_ITEMS - 1) * gap) / BAR_ITEMS);
         float total = BAR_ITEMS * w + (BAR_ITEMS - 1) * gap;
         float x = (getWidth() - total) / 2 + i * (w + gap), y = getHeight() * 0.18f;
         return new RectF(x, y, x + w, y + h);
@@ -1266,6 +1268,7 @@ final class TouchPad extends View {
         barText.setTextSize(getHeight() * 0.034f);
         barText.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         for (int i = 0; i < BAR_ITEMS; i++) {
+            barText.setTextSize(getHeight() * 0.034f);
             RectF b = barItem(i);
             barPaint.setStyle(Paint.Style.FILL);
             barPaint.setColor(i == BAR_DONE ? 0xF0E2B65C : 0xF0281010);
@@ -1275,8 +1278,13 @@ final class TouchPad extends View {
             barPaint.setColor(Glyphs.BRONZE);
             c.drawRect(b, barPaint);
             barText.setColor(i == BAR_DONE ? Glyphs.DEEP : Glyphs.CREAM);
+            String label = barLabel(i);
+            float max = b.width() * 0.92f;
+            while (barText.measureText(label) > max && barText.getTextSize() > getHeight() * 0.022f)
+                barText.setTextSize(barText.getTextSize() - 1);
+            CharSequence fitted = android.text.TextUtils.ellipsize(label, barText, max, android.text.TextUtils.TruncateAt.END);
             Paint.FontMetrics m = barText.getFontMetrics();
-            c.drawText(barLabel(i), b.centerX(), b.centerY() - (m.ascent + m.descent) / 2, barText);
+            c.drawText(fitted.toString(), b.centerX(), b.centerY() - (m.ascent + m.descent) / 2, barText);
         }
         // debajo, qué hacer
         barText.setTextSize(getHeight() * 0.03f);
@@ -1286,7 +1294,9 @@ final class TouchPad extends View {
                                         "拖动按键可移动位置；点选按键后，点「设置」调整大小、外观和拖动转视角。")
                                    : tr("Chosen: ", "已选中：") + label(selected);
         rect.set(barItem(0).left, barItem(0).bottom, barItem(BAR_ITEMS - 1).right, barItem(0).bottom + getHeight() * 0.06f);
-        c.drawText(hint, rect.centerX(), rect.centerY() + getHeight() * 0.012f, barText);
+        CharSequence fitted = android.text.TextUtils.ellipsize(hint, barText, getWidth() * 0.94f,
+                android.text.TextUtils.TruncateAt.END);
+        c.drawText(fitted.toString(), rect.centerX(), rect.centerY() + getHeight() * 0.012f, barText);
     }
 
     private String label(Ctl c) {
